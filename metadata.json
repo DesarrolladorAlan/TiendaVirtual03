@@ -1,0 +1,6 @@
+{
+  "name": "Mercova — Tienda Virtual y Panel de Gestión",
+  "description": "Plataforma de comercio electrónico con catálogo autogestionable, pagos integrados (Visa, Yape, Plin y tarjetas de crédito), seguimiento de envíos en tiempo real, notificaciones push y base de datos SQL compatible con Hostinger.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
