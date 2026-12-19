@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, ShoppingBag } from 'lucide-react';
+import { BookOpen, MessageCircle, ShoppingBag } from 'lucide-react';
 import { CartDrawer } from './components/CartDrawer';
 import { CheckoutModal } from './components/CheckoutModal';
 import { LegalModal } from './components/LegalModal';
@@ -134,6 +134,9 @@ export function App() {
   }, [fetchRecentOrders, fetchEmisor, fetchPaymentMethods]);
 
   const brandName = (emisor?.nombreComercial || emisor?.razonSocial || '').trim();
+  const whatsappHref = `https://wa.me/51950882945?text=${encodeURIComponent(
+    `Hola${brandName ? ` ${brandName}` : ''}, deseo realizar una consulta sobre sus productos.`
+  )}`;
 
   useEffect(() => {
     if (brandName) {
@@ -576,6 +579,15 @@ export function App() {
               {emisor?.telefono && (
                 <p className="text-slate-500">Atención: {emisor.telefono}</p>
               )}
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 pt-1 text-xs font-semibold text-[#15803D] hover:text-[#166534] transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>WhatsApp: +51 950 882 945</span>
+              </a>
             </div>
 
             <div className="md:col-span-5 space-y-2">
@@ -716,6 +728,19 @@ export function App() {
         pushEnabled={pushEnabled}
         onEnablePush={handleEnablePush}
       />
+
+      {page !== 'seller' && !cartOpen && !checkoutOpen && !legalSection && !selectedProduct && (
+        <a
+          href={whatsappHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Contactar por WhatsApp al +51 950 882 945"
+          className="fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold shadow-lg transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16A34A] focus-visible:ring-offset-2"
+        >
+          <MessageCircle className="w-5 h-5 shrink-0" />
+          <span className="hidden sm:inline">WhatsApp</span>
+        </a>
+      )}
     </div>
   );
 }
