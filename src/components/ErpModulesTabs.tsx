@@ -42,12 +42,14 @@ import {
   type SunatDocType,
   type TransportistaErp,
   type TrasladoErp,
+  type UserRole,
   type UsuarioErp,
 } from '../types';
 import type { SunatModalDocument } from './SunatDocumentModal';
 import { ProductIncrementalSearch } from './ProductIncrementalSearch';
 
 export type ErpSectionId =
+  | 'indicadores'
   | 'productos'
   | 'pedidos'
   | 'pos_proforma'
@@ -65,11 +67,14 @@ export type ErpSectionId =
   | 'proveedores'
   | 'transportistas'
   | 'usuarios'
+  | 'reclamaciones'
+  | 'formas_pago'
   | 'hostinger';
 
 interface ErpModulesProps {
   section: ErpSectionId;
   adminToken: string;
+  currentUserRole?: UserRole;
   products: Product[];
   orders: Order[];
   locales: StoreLocal[];
@@ -82,6 +87,7 @@ interface ErpModulesProps {
 export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
   section,
   adminToken,
+  currentUserRole = 'vendedor',
   products,
   orders,
   locales,
@@ -681,7 +687,8 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
   const [usrNombre, setUsrNombre] = useState('');
   const [usrUsuario, setUsrUsuario] = useState('');
   const [usrEmail, setUsrEmail] = useState('');
-  const [usrRol, setUsrRol] = useState<'admin' | 'vendedor'>('vendedor');
+  const [usrPassword, setUsrPassword] = useState('');
+  const [usrRol, setUsrRol] = useState<UserRole>('vendedor');
   const [usrLocalId, setUsrLocalId] = useState<number>(locales[0]?.id || 1);
 
   const handleCreateUsuario = async (e: React.FormEvent) => {
@@ -693,6 +700,7 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
         nombre: usrNombre,
         usuario: usrUsuario,
         email: usrEmail,
+        password: usrPassword || undefined,
         rol: usrRol,
         localId: usrLocalId,
       }),
@@ -705,6 +713,7 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
     setUsrNombre('');
     setUsrUsuario('');
     setUsrEmail('');
+    setUsrPassword('');
     await loadSectionData();
     onFeedback(`Usuario ${data.usuario} (${data.rol}) creado.`);
   };
@@ -2621,14 +2630,26 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
             placeholder="Correo corporativo"
             className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
           />
+          <input
+            type="password"
+            minLength={6}
+            value={usrPassword}
+            onChange={(e) => setUsrPassword(e.target.value)}
+            placeholder="Contraseña de acceso (mín. 6 caracteres)"
+            autoComplete="new-password"
+            className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
+          />
           <div className="grid grid-cols-2 gap-2">
             <select
               value={usrRol}
-              onChange={(e) => setUsrRol(e.target.value as 'admin' | 'vendedor')}
+              onChange={(e) => setUsrRol(e.target.value as UserRole)}
               className="px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
             >
               <option value="vendedor">Vendedor</option>
               <option value="admin">Administrador</option>
+              {currentUserRole === 'superadmin' && (
+                <option value="superadmin">Superadmin</option>
+              )}
             </select>
             <select
               value={usrLocalId}
@@ -2654,38 +2675,62 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
           <h3 className="font-display text-lg font-semibold text-slate-900">
             Gestión de Personal ({usuarios.length})
           </h3>
-          {usuarios.map((u) => (
-            <div
-              key={u.id}
-              className="p-3 border border-slate-200 rounded-xl flex items-center justify-between text-xs"
-            >
-              <div>
-                <p className="font-semibold text-slate-900">
-                  {u.nombre}{' '}
-                  <span className="font-mono text-[#1D4ED8]">(@{u.usuario})</span>
-                </p>
-                <p className="text-slate-500">
-                  Rol: {u.rol === 'admin' ? 'Administrador' : 'Vendedor'} · Local: {u.localNombre}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await fetch(`/api/admin/usuarios/${u.id}`, {
-                    method: 'PATCH',
-                    headers: authHeaders(),
-                    body: JSON.stringify({ activo: !u.activo }),
-                  });
-                  await loadSectionData();
-                }}
-                className={`px-3 py-1 rounded-lg font-medium ${
-                  u.activo ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                }`}
+          {usuarios.map((u) => {
+            const roleLabel =
+              u.rol === 'superadmin'
+                ? 'Superadmin'
+                : u.rol === 'admin'
+                  ? 'Administrador'
+                  : 'Vendedor';
+            const canToggle = u.rol !== 'superadmin' || currentUserRole === 'superadmin';
+            return (
+              <div
+                key={u.id}
+                className="p-3 border border-slate-200 rounded-xl flex items-center justify-between text-xs"
               >
-                {u.activo ? 'Activo' : 'Inactivo'}
-              </button>
-            </div>
-          ))}
+                <div>
+                  <p className="font-semibold text-slate-900">
+                    {u.nombre}{' '}
+                    <span className="font-mono text-[#1D4ED8]">(@{u.usuario})</span>
+                  </p>
+                  <p className="text-slate-500">
+                    Rol:{' '}
+                    <strong className={u.rol === 'superadmin' ? 'text-[#1D4ED8]' : 'text-slate-700'}>
+                      {roleLabel}
+                    </strong>{' '}
+                    · Local: {u.localNombre}
+                  </p>
+                </div>
+                {canToggle ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch(`/api/admin/usuarios/${u.id}`, {
+                        method: 'PATCH',
+                        headers: authHeaders(),
+                        body: JSON.stringify({ activo: !u.activo }),
+                      });
+                      if (!res.ok) {
+                        const err = await res.json().catch(() => ({}));
+                        onFeedback(err.error || 'No se pudo actualizar el usuario.');
+                        return;
+                      }
+                      await loadSectionData();
+                    }}
+                    className={`px-3 py-1 rounded-lg font-medium ${
+                      u.activo ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {u.activo ? 'Activo' : 'Inactivo'}
+                  </button>
+                ) : (
+                  <span className="px-3 py-1 rounded-lg font-medium bg-slate-100 text-slate-500">
+                    Protegido
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
     );

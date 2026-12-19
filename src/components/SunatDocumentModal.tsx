@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Printer, X } from 'lucide-react';
 import {
   formatPEN,
@@ -185,6 +185,12 @@ export const SunatDocumentModal: React.FC<SunatDocumentModalProps> = ({
   documentData,
   onDownloadXml,
 }) => {
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [emisor.logoUrl]);
+
   if (!isOpen || !documentData) return null;
 
   const isVenta = documentData.kind === 'venta';
@@ -309,17 +315,37 @@ export const SunatDocumentModal: React.FC<SunatDocumentModalProps> = ({
         <div className="p-6 sm:p-10 space-y-6 text-slate-800 text-xs max-h-[82vh] overflow-y-auto print:max-h-none print:overflow-visible print:p-6">
           {/* Header Grid: Emisor + SUNAT RUC Box */}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-stretch pb-5 border-b border-slate-200">
-            <div className="sm:col-span-7 space-y-1">
-              <p className="font-display text-xl font-bold text-slate-900">{emisor.razonSocial}</p>
-              {emisor.nombreComercial && (
-                <p className="text-xs font-semibold text-[#1D4ED8]">{emisor.nombreComercial}</p>
+            <div className="sm:col-span-7 flex items-start gap-4">
+              {emisor.logoUrl && !logoFailed && (
+                <div className="w-20 h-20 sm:w-24 sm:h-24 shrink-0 rounded-xl border border-slate-200 bg-white p-1.5 flex items-center justify-center overflow-hidden">
+                  <img
+                    src={emisor.logoUrl}
+                    alt={`Logo de ${emisor.nombreComercial || emisor.razonSocial}`}
+                    referrerPolicy="no-referrer"
+                    onError={() => setLogoFailed(true)}
+                    className="max-w-full max-h-full object-contain"
+                  />
+                </div>
               )}
-              <p className="text-slate-600">{emisor.direccion}</p>
-              <p className="text-slate-500">
-                {emisor.distrito} - {emisor.provincia} - {emisor.departamento} · Ubigeo{' '}
-                <span className="font-mono">{emisor.ubigeo}</span>
-              </p>
-              {emisor.telefono && <p className="text-slate-500">Tel: {emisor.telefono}</p>}
+              <div className="space-y-1 min-w-0">
+                <p className="font-display text-xl font-bold text-slate-900">
+                  {emisor.razonSocial}
+                </p>
+                {emisor.nombreComercial && (
+                  <p className="text-xs font-semibold text-[#1D4ED8]">{emisor.nombreComercial}</p>
+                )}
+                {emisor.actividadEconomica && (
+                  <p className="text-[11px] leading-relaxed text-slate-700 whitespace-pre-line max-w-md pt-0.5">
+                    {emisor.actividadEconomica}
+                  </p>
+                )}
+                <p className="text-slate-600 pt-0.5">{emisor.direccion}</p>
+                <p className="text-slate-500">
+                  {emisor.distrito} - {emisor.provincia} - {emisor.departamento} · Ubigeo{' '}
+                  <span className="font-mono">{emisor.ubigeo}</span>
+                </p>
+                {emisor.telefono && <p className="text-slate-500">Tel: {emisor.telefono}</p>}
+              </div>
             </div>
 
             <div className="sm:col-span-5 border-2 border-slate-900 rounded-xl p-4 text-center flex flex-col justify-center bg-[#FAF9F7]">

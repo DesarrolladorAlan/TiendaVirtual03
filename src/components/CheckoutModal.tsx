@@ -12,15 +12,21 @@ import {
   Split,
   Store,
   Truck,
+  Upload,
   X,
 } from 'lucide-react';
 import {
+  ALL_PAYMENT_METHODS,
+  DEFAULT_PAYMENT_METHODS,
   formatPEN,
   type CartItem,
   type DeliveryType,
   type DocumentoLookupResult,
+  type EmisorConfig,
+  type LegalSectionId,
   type Order,
   type PaymentMethod,
+  type PaymentMethodConfig,
   type PaymentMode,
   type StoreLocal,
   type SunatDocType,
@@ -31,6 +37,9 @@ import { SafeImage } from './SafeImage';
 interface CheckoutModalProps {
   items: CartItem[];
   initialPaymentMethod?: PaymentMethod;
+  enabledMethods?: PaymentMethodConfig;
+  emisor?: EmisorConfig | null;
+  onOpenLegal?: (section: LegalSectionId) => void;
   onClose: () => void;
   onOrderCreated: (order: Order) => void;
 }
@@ -69,9 +78,44 @@ const QrPatternSvg: React.FC<{ accent: string; label: string }> = ({ accent, lab
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   items,
   initialPaymentMethod = 'visa',
+  enabledMethods: propEnabledMethods,
+  emisor: propEmisor = null,
+  onOpenLegal,
   onClose,
   onOrderCreated,
 }) => {
+  const [emisor, setEmisor] = useState<EmisorConfig | null>(propEmisor);
+  const [enabledMethods, setEnabledMethods] = useState<PaymentMethodConfig>(
+    propEnabledMethods || { ...DEFAULT_PAYMENT_METHODS }
+  );
+
+  useEffect(() => {
+    if (propEnabledMethods) {
+      setEnabledMethods(propEnabledMethods);
+    }
+  }, [propEnabledMethods]);
+
+  useEffect(() => {
+    fetch('/api/payment-methods')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setEnabledMethods(data as PaymentMethodConfig);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (propEmisor) {
+      setEmisor(propEmisor);
+      return;
+    }
+    fetch('/api/emisor')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setEmisor(data as EmisorConfig);
+      })
+      .catch(() => {});
+  }, [propEmisor]);
   // SUNAT Customer & Receipt State
   const [receiptType, setReceiptType] = useState<SunatReceiptType>('03');
   const [docType, setDocType] = useState<SunatDocType>('1');
@@ -132,13 +176,50 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [yapePhone, setYapePhone] = useState('');
   const [yapeCode, setYapeCode] = useState('');
   const [plinCode, setPlinCode] = useState('');
+  const [proofImageUrl, setProofImageUrl] = useState('');
+  const [uploadingProof, setUploadingProof] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    setSelectedMethod(initialPaymentMethod);
-  }, [initialPaymentMethod]);
+    if (enabledMethods[initialPaymentMethod]) {
+      setSelectedMethod(initialPaymentMethod);
+    } else {
+      const first = ALL_PAYMENT_METHODS.find((m) => enabledMethods[m]);
+      if (first) setSelectedMethod(first);
+    }
+  }, [initialPaymentMethod, enabledMethods]);
+
+  useEffect(() => {
+    if (!enabledMethods[selectedMethod]) {
+      const first = ALL_PAYMENT_METHODS.find((m) => enabledMethods[m]);
+      if (first) setSelectedMethod(first);
+    }
+    if (!enabledMethods.contra_entrega && splitWithCod) {
+      setSplitWithCod(false);
+    }
+  }, [enabledMethods, selectedMethod, splitWithCod]);
+
+  const handleUploadProof = async (file: File) => {
+    setUploadingProof(true);
+    setError('');
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      const res = await fetch('/api/upload/payment-proof', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo subir la foto del comprobante.');
+      setProofImageUrl(String(data.imageUrl));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al subir la foto del comprobante.');
+    } finally {
+      setUploadingProof(false);
+    }
+  };
 
   useEffect(() => {
     setUpfrontInput(Math.max(10, Math.round(total * 0.3)).toFixed(2));
@@ -299,6 +380,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
 
     let paymentDetails = '';
+    let operationNumber = '';
 
     if (paymentMode === 'cod') {
       if (codChannel === 'Efectivo (llevo billete)' && codCashBill.trim()) {
@@ -323,17 +405,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           installments === '1' ? '1 pago' : `${installments} cuotas sin interés`;
         paymentDetails = `${brandLabel} •••• ${last4} · ${cuotaText}`;
       } else if (selectedMethod === 'yape') {
-        if (yapePhone.replace(/\D/g, '').length < 9 || yapeCode.replace(/\D/g, '').length !== 6) {
-          setError('Ingresa tu celular Yape (9 dígitos) y el código de aprobación de 6 dígitos.');
+        const cleanOp = yapeCode.trim();
+        if (cleanOp.length < 4) {
+          setError('Ingresa el número de operación de tu Yape (mínimo 4 caracteres).');
           return;
         }
-        paymentDetails = `Yape verificado · Cód. ${yapeCode.replace(/\D/g, '')}`;
+        operationNumber = cleanOp;
+        const phoneTag = yapePhone.replace(/\D/g, '')
+          ? ` · Tel. ${yapePhone.replace(/\D/g, '')}`
+          : '';
+        paymentDetails = `Yape · Op. ${cleanOp}${phoneTag}`;
       } else if (selectedMethod === 'plin') {
-        if (plinCode.trim().length < 5) {
-          setError('Ingresa el número de operación de tu transferencia Plin.');
+        const cleanOp = plinCode.trim();
+        if (cleanOp.length < 4) {
+          setError('Ingresa el número de operación de tu transferencia Plin (mínimo 4 caracteres).');
           return;
         }
-        paymentDetails = `Plin confirmado · Op. ${plinCode.trim().toUpperCase()}`;
+        operationNumber = cleanOp;
+        paymentDetails = `Plin · Op. ${cleanOp.toUpperCase()}`;
       }
 
       if (paymentMode === 'partial') {
@@ -362,6 +451,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           shippingReference,
           paymentMethod: selectedMethod,
           paymentDetails,
+          operationNumber,
+          paymentProofUrl:
+            selectedMethod === 'yape' || selectedMethod === 'plin' ? proofImageUrl : '',
           paymentMode,
           upfrontAmount: paymentMode === 'partial' ? validPartialAmount : undefined,
           items: items.map((i) => ({
@@ -373,6 +465,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (String(data.error || '').toLowerCase().includes('no está habilitada')) {
+          fetch('/api/payment-methods')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((cfg) => {
+              if (cfg) setEnabledMethods(cfg as PaymentMethodConfig);
+            })
+            .catch(() => {});
+        }
         throw new Error(data.error || 'No se pudo completar el pedido.');
       }
       onOrderCreated(data as Order);
@@ -383,18 +483,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   };
 
-  const methodOptions: Array<{
+  const allMethodOptions: Array<{
     id: PaymentMethod;
     label: string;
     sublabel: string;
     textClass: string;
   }> = [
     { id: 'visa', label: 'Visa', sublabel: 'Débito / Crédito', textClass: 'text-[#1A1F71]' },
-    { id: 'yape', label: 'Yape', sublabel: 'QR o código', textClass: 'text-[#742284]' },
-    { id: 'plin', label: 'Plin', sublabel: 'Instantáneo', textClass: 'text-[#00A3A1]' },
+    { id: 'yape', label: 'Yape', sublabel: 'QR o nro. op.', textClass: 'text-[#742284]' },
+    { id: 'plin', label: 'Plin', sublabel: 'QR o nro. op.', textClass: 'text-[#00A3A1]' },
     { id: 'credito', label: 'Crédito', sublabel: 'Mastercard / Amex', textClass: 'text-slate-900' },
     { id: 'contra_entrega', label: 'Efectivo', sublabel: 'Contra entrega', textClass: 'text-emerald-700' },
   ];
+  const methodOptions = allMethodOptions.filter((opt) => enabledMethods[opt.id]);
 
   return (
     <div
@@ -714,7 +815,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 2. Método de pago
               </h3>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 mb-5" role="radiogroup" aria-label="Método de pago">
+              <div
+                className={`grid grid-cols-2 gap-2.5 mb-5 ${
+                  methodOptions.length === 1
+                    ? 'sm:grid-cols-1'
+                    : methodOptions.length === 2
+                      ? 'sm:grid-cols-2'
+                      : methodOptions.length === 3
+                        ? 'sm:grid-cols-3'
+                        : methodOptions.length === 4
+                          ? 'sm:grid-cols-4'
+                          : 'sm:grid-cols-5'
+                }`}
+                role="radiogroup"
+                aria-label="Método de pago"
+              >
                 {methodOptions.map((opt) => {
                   const active = selectedMethod === opt.id;
                   const isCash = opt.id === 'contra_entrega';
@@ -729,8 +844,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         setError('');
                       }}
                       className={`p-3 rounded-xl border text-left transition-all ${
-                        isCash ? 'col-span-2 sm:col-span-1 ' : ''
-                      }${
                         active
                           ? isCash
                             ? 'border-emerald-700 bg-emerald-50/70 ring-1 ring-emerald-700'
@@ -750,8 +863,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 })}
               </div>
 
-              {/* Partial Payment Toggle */}
-              {selectedMethod !== 'contra_entrega' && (
+              {/* Partial Payment Toggle (only if Efectivo / Contra entrega is enabled) */}
+              {selectedMethod !== 'contra_entrega' && enabledMethods.contra_entrega && (
                 <div className="mb-5 p-4 rounded-xl bg-[#FAF9F7] border border-slate-200 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -1025,7 +1138,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {selectedMethod === 'yape' && (
                 <div className="rounded-xl border border-slate-200 bg-[#FAF9F7] p-5">
                   <div className="flex flex-col sm:flex-row gap-5 items-start">
-                    <QrPatternSvg accent="#742284" label="Yape" />
+                    {emisor?.yapeQrUrl ? (
+                      <img
+                        src={emisor.yapeQrUrl}
+                        alt="Código QR Yape"
+                        className="w-36 h-36 object-contain rounded-xl border border-slate-200 bg-white p-1.5 shrink-0"
+                      />
+                    ) : (
+                      <QrPatternSvg accent="#742284" label="Yape" />
+                    )}
                     <div className="flex-1 space-y-3">
                       <div className="flex items-center gap-2">
                         <Smartphone className="w-4 h-4 text-[#742284]" />
@@ -1035,16 +1156,38 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       </div>
                       <p className="text-xs text-slate-600 leading-relaxed">
                         Escanea el QR o yapea al{' '}
-                        <strong className="font-mono text-slate-900">982 410 550</strong> por{' '}
+                        <strong className="font-mono text-slate-900">
+                          {emisor?.yapePhone || '982 410 550'}
+                        </strong>
+                        {emisor?.yapeHolder ? (
+                          <>
+                            {' '}
+                            (<strong className="text-slate-900">{emisor.yapeHolder}</strong>)
+                          </>
+                        ) : null}{' '}
+                        por{' '}
                         <strong className="font-mono text-slate-900">
                           {formatPEN(amountDueNow)}
                         </strong>{' '}
-                        e ingresa el código de aprobación de 6 dígitos.
+                        e ingresa tu número de operación. Opcionalmente adjunta la foto de tu comprobante.
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                         <div>
                           <label className="block text-xs font-medium text-slate-700 mb-1">
-                            Tu celular Yape
+                            Nro. de operación Yape <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={yapeCode}
+                            onChange={(e) => setYapeCode(e.target.value.slice(0, 30))}
+                            placeholder="Ej. 492817 o OP-123456"
+                            className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#742284]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Tu celular Yape (opcional)
                           </label>
                           <input
                             type="tel"
@@ -1056,21 +1199,48 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                             className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#742284]"
                           />
                         </div>
-                        <div>
-                          <label className="block text-xs font-medium text-slate-700 mb-1">
-                            Código de aprobación (6 dígitos)
+                      </div>
+                      <div className="pt-1 space-y-2">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Foto del comprobante Yape (opcional)
+                        </label>
+                        {proofImageUrl ? (
+                          <div className="flex items-center gap-3 p-2 bg-white border border-slate-200 rounded-lg">
+                            <img
+                              src={proofImageUrl}
+                              alt="Comprobante de pago adjunto"
+                              className="w-12 h-12 rounded-md object-cover border border-slate-200"
+                            />
+                            <span className="text-xs text-emerald-700 font-medium flex-1">
+                              Foto adjuntada
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setProofImageUrl('')}
+                              className="text-xs text-rose-600 hover:underline px-2"
+                            >
+                              Quitar
+                            </button>
+                          </div>
+                        ) : (
+                          <label className="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold text-[#742284] bg-white hover:bg-[#742284]/5 border border-dashed border-[#742284]/40 rounded-lg cursor-pointer transition-colors">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>
+                              {uploadingProof ? 'Subiendo foto...' : 'Subir captura (JPG, PNG o WebP)'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              disabled={uploadingProof}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) handleUploadProof(file);
+                                e.target.value = '';
+                              }}
+                              className="sr-only"
+                            />
                           </label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={yapeCode}
-                            onChange={(e) =>
-                              setYapeCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                            }
-                            placeholder="492817"
-                            className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#742284]"
-                          />
-                        </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1081,7 +1251,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {selectedMethod === 'plin' && (
                 <div className="rounded-xl border border-slate-200 bg-[#FAF9F7] p-5">
                   <div className="flex flex-col sm:flex-row gap-5 items-start">
-                    <QrPatternSvg accent="#00A3A1" label="Plin" />
+                    {emisor?.plinQrUrl ? (
+                      <img
+                        src={emisor.plinQrUrl}
+                        alt="Código QR Plin"
+                        className="w-36 h-36 object-contain rounded-xl border border-slate-200 bg-white p-1.5 shrink-0"
+                      />
+                    ) : (
+                      <QrPatternSvg accent="#00A3A1" label="Plin" />
+                    )}
                     <div className="flex-1 space-y-3">
                       <div className="flex items-center gap-2">
                         <Smartphone className="w-4 h-4 text-[#00A3A1]" />
@@ -1091,23 +1269,75 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       </div>
                       <p className="text-xs text-slate-600 leading-relaxed">
                         Escanea el QR o plinea al{' '}
-                        <strong className="font-mono text-slate-900">982 410 550</strong> por{' '}
+                        <strong className="font-mono text-slate-900">
+                          {emisor?.plinPhone || '982 410 550'}
+                        </strong>
+                        {emisor?.plinHolder ? (
+                          <>
+                            {' '}
+                            (<strong className="text-slate-900">{emisor.plinHolder}</strong>)
+                          </>
+                        ) : null}{' '}
+                        por{' '}
                         <strong className="font-mono text-slate-900">
                           {formatPEN(amountDueNow)}
                         </strong>
-                        .
+                        . Ingresa el número de operación y opcionalmente adjunta la foto.
                       </p>
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">
-                          Número de operación Plin
+                          Número de operación Plin <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="text"
+                          required
                           value={plinCode}
-                          onChange={(e) => setPlinCode(e.target.value.slice(0, 16))}
+                          onChange={(e) => setPlinCode(e.target.value.slice(0, 30))}
                           placeholder="Ej. PLIN-849201"
                           className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#00A3A1]"
                         />
+                      </div>
+                      <div className="pt-1 space-y-2">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Foto del comprobante Plin (opcional)
+                        </label>
+                        {proofImageUrl ? (
+                          <div className="flex items-center gap-3 p-2 bg-white border border-slate-200 rounded-lg">
+                            <img
+                              src={proofImageUrl}
+                              alt="Comprobante de pago adjunto"
+                              className="w-12 h-12 rounded-md object-cover border border-slate-200"
+                            />
+                            <span className="text-xs text-emerald-700 font-medium flex-1">
+                              Foto adjuntada
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setProofImageUrl('')}
+                              className="text-xs text-rose-600 hover:underline px-2"
+                            >
+                              Quitar
+                            </button>
+                          </div>
+                        ) : (
+                          <label className="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold text-[#00A3A1] bg-white hover:bg-[#00A3A1]/5 border border-dashed border-[#00A3A1]/40 rounded-lg cursor-pointer transition-colors">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>
+                              {uploadingProof ? 'Subiendo foto...' : 'Subir captura (JPG, PNG o WebP)'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              disabled={uploadingProof}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) handleUploadProof(file);
+                                e.target.value = '';
+                              }}
+                              className="sr-only"
+                            />
+                          </label>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1222,8 +1452,30 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </button>
 
               <p className="mt-3 text-[11px] text-slate-500 text-center leading-relaxed">
-                Tu pedido se registra directamente como proforma SUNAT ({receiptType === '01' ? 'Factura' : 'Boleta'}) y
-                genera seguimiento en tiempo real.
+                Tu pedido se registra directamente como proforma SUNAT ({receiptType === '01' ? 'Factura' : 'Boleta'}).{' '}
+                {onOpenLegal ? (
+                  <>
+                    Al confirmar aceptas los{' '}
+                    <button
+                      type="button"
+                      onClick={() => onOpenLegal('terminos')}
+                      className="underline hover:text-slate-800"
+                    >
+                      Términos y condiciones
+                    </button>{' '}
+                    y la{' '}
+                    <button
+                      type="button"
+                      onClick={() => onOpenLegal('privacidad')}
+                      className="underline hover:text-slate-800"
+                    >
+                      Política de privacidad
+                    </button>
+                    .
+                  </>
+                ) : (
+                  'Genera seguimiento en tiempo real.'
+                )}
               </p>
             </div>
           </div>

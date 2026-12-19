@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type {
+  BusinessAnalytics,
   ClienteErp,
   CompraDetalleItem,
   CompraErp,
@@ -21,9 +22,14 @@ import type {
   OrderStatus,
   PagoRecibido,
   PaymentMethod,
+  PaymentMethodConfig,
   Product,
   ProductUnitCode,
   ProveedorErp,
+  Reclamacion,
+  ReclamacionBien,
+  ReclamacionEstado,
+  ReclamacionTipo,
   StoreLocal,
   StoreStats,
   SunatCompType,
@@ -35,9 +41,16 @@ import type {
   TransportistaErp,
   TrasladoErp,
   UbigeoEntry,
+  UserRole,
   UsuarioErp,
 } from '../src/types.ts';
-import { PRODUCT_UNITS_META, SUNAT_GRE_MOTIVOS, SUNAT_NC_MOTIVOS } from '../src/types.ts';
+import {
+  ALL_PAYMENT_METHODS,
+  DEFAULT_PAYMENT_METHODS,
+  PRODUCT_UNITS_META,
+  SUNAT_GRE_MOTIVOS,
+  SUNAT_NC_MOTIVOS,
+} from '../src/types.ts';
 import {
   buildCreditNoteXml,
   buildDespatchAdviceXml,
@@ -63,6 +76,19 @@ try {
 }
 
 const DB_PATH = path.join(DATA_DIR, 'mercova.db');
+
+export let CERTS_DIR = path.resolve(DATA_DIR, 'certs');
+try {
+  if (!fs.existsSync(CERTS_DIR)) {
+    fs.mkdirSync(CERTS_DIR, { recursive: true, mode: 0o700 });
+  }
+  fs.accessSync(CERTS_DIR, fs.constants.W_OK);
+} catch (err) {
+  console.warn('Primary certs directory not writable, falling back to temp dir:', err);
+  CERTS_DIR = path.join(os.tmpdir(), 'mercova-certs');
+  fs.mkdirSync(CERTS_DIR, { recursive: true, mode: 0o700 });
+}
+
 const db = openSqliteDatabase(DB_PATH);
 try {
   db.pragma('journal_mode = WAL');
@@ -486,9 +512,53 @@ if (!localCols.some((c) => c.name === 'numero_serie')) {
 }
 
 const emisorCols = db.prepare('PRAGMA table_info(emisor_config)').all() as Array<{ name: string }>;
-if (!emisorCols.some((c) => c.name === 'jsonpe_token')) {
-  db.exec("ALTER TABLE emisor_config ADD COLUMN jsonpe_token TEXT NOT NULL DEFAULT ''");
+const emisorColNames = new Set(emisorCols.map((c) => c.name));
+const missingEmisorCols: Array<[string, string]> = [
+  ['jsonpe_token', "TEXT NOT NULL DEFAULT ''"],
+  ['cert_filename', "TEXT NOT NULL DEFAULT ''"],
+  ['cert_storage_path', "TEXT NOT NULL DEFAULT ''"],
+  ['cert_password', "TEXT NOT NULL DEFAULT ''"],
+  ['cert_uploaded_at', 'TEXT'],
+  ['yape_qr_url', "TEXT NOT NULL DEFAULT ''"],
+  ['yape_phone', "TEXT NOT NULL DEFAULT ''"],
+  ['yape_holder', "TEXT NOT NULL DEFAULT ''"],
+  ['plin_qr_url', "TEXT NOT NULL DEFAULT ''"],
+  ['plin_phone', "TEXT NOT NULL DEFAULT ''"],
+  ['plin_holder', "TEXT NOT NULL DEFAULT ''"],
+  ['logo_url', "TEXT NOT NULL DEFAULT ''"],
+  ['actividad_economica', "TEXT NOT NULL DEFAULT ''"],
+];
+for (const [col, def] of missingEmisorCols) {
+  if (!emisorColNames.has(col)) {
+    db.exec(`ALTER TABLE emisor_config ADD COLUMN ${col} ${def}`);
+  }
 }
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS reclamaciones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    codigo TEXT NOT NULL UNIQUE,
+    tipo_doc TEXT NOT NULL DEFAULT '1',
+    nro_doc TEXT NOT NULL,
+    nombre_completo TEXT NOT NULL,
+    domicilio TEXT NOT NULL,
+    telefono TEXT NOT NULL,
+    email TEXT NOT NULL,
+    es_menor INTEGER NOT NULL DEFAULT 0,
+    apoderado TEXT NOT NULL DEFAULT '',
+    bien_tipo TEXT NOT NULL DEFAULT 'PRODUCTO',
+    monto_reclamado REAL NOT NULL DEFAULT 0,
+    nro_pedido TEXT NOT NULL DEFAULT '',
+    descripcion_bien TEXT NOT NULL,
+    tipo TEXT NOT NULL DEFAULT 'RECLAMO',
+    detalle TEXT NOT NULL,
+    pedido_consumidor TEXT NOT NULL,
+    estado TEXT NOT NULL DEFAULT 'PENDIENTE',
+    respuesta_proveedor TEXT NOT NULL DEFAULT '',
+    fecha_respuesta TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
 
 const prodCols = db.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>;
 const prodColNames = new Set(prodCols.map((c) => c.name));
@@ -497,6 +567,14 @@ if (!prodColNames.has('unit_code')) {
 }
 if (!prodColNames.has('units_per_pack')) {
   db.exec('ALTER TABLE products ADD COLUMN units_per_pack INTEGER NOT NULL DEFAULT 1');
+}
+if (!prodColNames.has('active')) {
+  db.exec('ALTER TABLE products ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+}
+
+const usuarioCols = db.prepare('PRAGMA table_info(usuarios_erp)').all() as Array<{ name: string }>;
+if (!usuarioCols.some((c) => c.name === 'password_hash')) {
+  db.exec("ALTER TABLE usuarios_erp ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''");
 }
 
 const orderItemCols = db.prepare('PRAGMA table_info(order_items)').all() as Array<{ name: string }>;
@@ -535,6 +613,8 @@ const missingOrderCols: Array<[string, string]> = [
   ['venta_convertida_id', 'INTEGER'],
   ['xml_filename', "TEXT NOT NULL DEFAULT ''"],
   ['xml_content', "TEXT NOT NULL DEFAULT ''"],
+  ['payment_operation_number', "TEXT NOT NULL DEFAULT ''"],
+  ['payment_proof_url', "TEXT NOT NULL DEFAULT ''"],
 ];
 for (const [col, def] of missingOrderCols) {
   if (!colNames.has(col)) {
@@ -563,6 +643,46 @@ function mapEmisorRow(row: Record<string, unknown>): EmisorConfig {
     ubigeo: String(row.ubigeo || '150122'),
     telefono: String(row.telefono || ''),
     hasApiToken: Boolean(String(row.jsonpe_token || '').trim() || process.env.JSONPE_API_TOKEN),
+    hasDigitalCert: Boolean(String(row.cert_storage_path || '').trim()),
+    certFilename: String(row.cert_filename || ''),
+    certUploadedAt: row.cert_uploaded_at ? String(row.cert_uploaded_at) : null,
+    hasCertPassword: Boolean(String(row.cert_password || '').trim()),
+    yapeQrUrl: String(row.yape_qr_url || ''),
+    yapePhone: String(row.yape_phone || ''),
+    yapeHolder: String(row.yape_holder || ''),
+    plinQrUrl: String(row.plin_qr_url || ''),
+    plinPhone: String(row.plin_phone || ''),
+    plinHolder: String(row.plin_holder || ''),
+    logoUrl: String(row.logo_url || ''),
+    actividadEconomica: String(row.actividad_economica || ''),
+  };
+}
+
+function mapReclamacionRow(row: Record<string, unknown>): Reclamacion {
+  return {
+    id: Number(row.id),
+    codigo: String(row.codigo),
+    tipoDoc: (String(row.tipo_doc || '1') as SunatDocType),
+    nroDoc: String(row.nro_doc),
+    nombreCompleto: String(row.nombre_completo),
+    domicilio: String(row.domicilio),
+    telefono: String(row.telefono),
+    email: String(row.email),
+    esMenor: Boolean(row.es_menor),
+    apoderado: String(row.apoderado || ''),
+    bienTipo: (row.bien_tipo === 'SERVICIO' ? 'SERVICIO' : 'PRODUCTO') as ReclamacionBien,
+    montoReclamado: Number(row.monto_reclamado || 0),
+    nroPedido: String(row.nro_pedido || ''),
+    descripcionBien: String(row.descripcion_bien),
+    tipo: (row.tipo === 'QUEJA' ? 'QUEJA' : 'RECLAMO') as ReclamacionTipo,
+    detalle: String(row.detalle),
+    pedidoConsumidor: String(row.pedido_consumidor),
+    estado: (['PENDIENTE', 'EN_ATENCION', 'ATENDIDO'].includes(String(row.estado))
+      ? String(row.estado)
+      : 'PENDIENTE') as ReclamacionEstado,
+    respuestaProveedor: String(row.respuesta_proveedor || ''),
+    fechaRespuesta: row.fecha_respuesta ? String(row.fecha_respuesta) : null,
+    createdAt: String(row.created_at),
   };
 }
 
@@ -590,6 +710,7 @@ function mapProductRow(row: Record<string, unknown>): Product {
     specs: JSON.parse(String(row.specs_json || '[]')) as string[],
     variants: JSON.parse(String(row.variants_json || '[]')) as string[],
     featured: Boolean(row.featured),
+    active: row.active === undefined || row.active === null ? true : Boolean(row.active),
     unitCode,
     unitsPerPack,
     createdAt: String(row.created_at),
@@ -688,6 +809,8 @@ function mapOrderRow(row: Record<string, unknown>): Order {
     shippingReference: String(row.shipping_reference || ''),
     paymentMethod: String(row.payment_method) as PaymentMethod,
     paymentDetails: String(row.payment_details),
+    operationNumber: String(row.payment_operation_number || ''),
+    paymentProofUrl: String(row.payment_proof_url || ''),
     formasPago,
     subtotal: Number(row.subtotal),
     opGravadas,
@@ -1542,6 +1665,44 @@ export const storeDb = {
     ).run(key, value);
   },
 
+  getPaymentMethodsConfig(): PaymentMethodConfig {
+    const raw = this.getSetting('enabled_payment_methods');
+    if (!raw) return { ...DEFAULT_PAYMENT_METHODS };
+    try {
+      const parsed = JSON.parse(raw) as Partial<PaymentMethodConfig>;
+      const config: PaymentMethodConfig = {
+        visa: parsed.visa !== undefined ? Boolean(parsed.visa) : true,
+        yape: parsed.yape !== undefined ? Boolean(parsed.yape) : true,
+        plin: parsed.plin !== undefined ? Boolean(parsed.plin) : true,
+        contra_entrega: parsed.contra_entrega !== undefined ? Boolean(parsed.contra_entrega) : true,
+        credito: parsed.credito !== undefined ? Boolean(parsed.credito) : true,
+      };
+      if (!ALL_PAYMENT_METHODS.some((m) => config[m])) {
+        return { ...DEFAULT_PAYMENT_METHODS };
+      }
+      return config;
+    } catch {
+      return { ...DEFAULT_PAYMENT_METHODS };
+    }
+  },
+
+  updatePaymentMethodsConfig(input: Partial<PaymentMethodConfig>): PaymentMethodConfig {
+    const current = this.getPaymentMethodsConfig();
+    const next: PaymentMethodConfig = {
+      visa: input.visa !== undefined ? Boolean(input.visa) : current.visa,
+      yape: input.yape !== undefined ? Boolean(input.yape) : current.yape,
+      plin: input.plin !== undefined ? Boolean(input.plin) : current.plin,
+      contra_entrega:
+        input.contra_entrega !== undefined ? Boolean(input.contra_entrega) : current.contra_entrega,
+      credito: input.credito !== undefined ? Boolean(input.credito) : current.credito,
+    };
+    if (!ALL_PAYMENT_METHODS.some((m) => next[m])) {
+      throw new Error('Debes mantener al menos una forma de pago habilitada en la web.');
+    }
+    this.setSetting('enabled_payment_methods', JSON.stringify(next));
+    return next;
+  },
+
   getEmisor(): EmisorConfig {
     const row = db.prepare('SELECT * FROM emisor_config WHERE id = 1').get() as Record<
       string,
@@ -1574,10 +1735,17 @@ export const storeDb = {
       throw new Error('Completa Razón Social, Dirección y Ubigeo (6 dígitos) del emisor.');
     }
 
+    const actividadEconomica = (payload.actividadEconomica ?? current.actividadEconomica ?? '')
+      .trim()
+      .slice(0, 500);
+
     db.prepare(
       `UPDATE emisor_config SET
         ruc = ?, razon_social = ?, nombre_comercial = ?, direccion = ?,
-        departamento = ?, provincia = ?, distrito = ?, ubigeo = ?, telefono = ?
+        departamento = ?, provincia = ?, distrito = ?, ubigeo = ?, telefono = ?,
+        yape_qr_url = ?, yape_phone = ?, yape_holder = ?,
+        plin_qr_url = ?, plin_phone = ?, plin_holder = ?,
+        logo_url = ?, actividad_economica = ?
        WHERE id = 1`
     ).run(
       ruc,
@@ -1588,7 +1756,15 @@ export const storeDb = {
       (payload.provincia ?? current.provincia).trim().toUpperCase(),
       (payload.distrito ?? current.distrito).trim().toUpperCase(),
       ubigeo,
-      (payload.telefono ?? current.telefono).trim()
+      (payload.telefono ?? current.telefono).trim(),
+      (payload.yapeQrUrl ?? current.yapeQrUrl ?? '').trim(),
+      (payload.yapePhone ?? current.yapePhone ?? '').trim(),
+      (payload.yapeHolder ?? current.yapeHolder ?? '').trim(),
+      (payload.plinQrUrl ?? current.plinQrUrl ?? '').trim(),
+      (payload.plinPhone ?? current.plinPhone ?? '').trim(),
+      (payload.plinHolder ?? current.plinHolder ?? '').trim(),
+      (payload.logoUrl ?? current.logoUrl ?? '').trim(),
+      actividadEconomica
     );
 
     if (typeof payload.jsonpeToken === 'string') {
@@ -1596,6 +1772,54 @@ export const storeDb = {
         payload.jsonpeToken.trim()
       );
     }
+    return this.getEmisor();
+  },
+
+  getDigitalCertStorage(): { filename: string; storagePath: string; uploadedAt: string | null } {
+    const row = db
+      .prepare('SELECT cert_filename, cert_storage_path, cert_uploaded_at FROM emisor_config WHERE id = 1')
+      .get() as
+      | { cert_filename?: string; cert_storage_path?: string; cert_uploaded_at?: string | null }
+      | undefined;
+    return {
+      filename: String(row?.cert_filename || ''),
+      storagePath: String(row?.cert_storage_path || ''),
+      uploadedAt: row?.cert_uploaded_at ? String(row.cert_uploaded_at) : null,
+    };
+  },
+
+  setDigitalCert(input: { filename: string; storagePath: string; password: string }): EmisorConfig {
+    const cleanPassword = input.password.trim();
+    if (!cleanPassword) {
+      throw new Error('La clave del certificado digital es obligatoria para firmar comprobantes electrónicos.');
+    }
+    db.prepare(
+      `UPDATE emisor_config
+       SET cert_filename = ?, cert_storage_path = ?, cert_password = ?, cert_uploaded_at = datetime('now')
+       WHERE id = 1`
+    ).run(input.filename, input.storagePath, cleanPassword);
+    return this.getEmisor();
+  },
+
+  updateDigitalCertPassword(password: string): EmisorConfig {
+    const cleanPassword = password.trim();
+    if (!cleanPassword) {
+      throw new Error('Ingresa la nueva clave del certificado digital.');
+    }
+    const existing = this.getDigitalCertStorage();
+    if (!existing.storagePath) {
+      throw new Error('Primero adjunta un archivo de certificado digital (.pfx o .p12).');
+    }
+    db.prepare('UPDATE emisor_config SET cert_password = ? WHERE id = 1').run(cleanPassword);
+    return this.getEmisor();
+  },
+
+  clearDigitalCert(): EmisorConfig {
+    db.prepare(
+      `UPDATE emisor_config
+       SET cert_filename = '', cert_storage_path = '', cert_password = '', cert_uploaded_at = NULL
+       WHERE id = 1`
+    ).run();
     return this.getEmisor();
   },
 
@@ -1671,10 +1895,18 @@ export const storeDb = {
     };
   },
 
-  listProducts(filters?: { q?: string; category?: string; sort?: string }): Product[] {
+  listProducts(filters?: {
+    q?: string;
+    category?: string;
+    sort?: string;
+    includeSuspended?: boolean;
+  }): Product[] {
     const clauses: string[] = [];
     const params: unknown[] = [];
 
+    if (!filters?.includeSuspended) {
+      clauses.push('active = 1');
+    }
     if (filters?.category && filters.category !== 'Todos') {
       clauses.push('category = ?');
       params.push(filters.category);
@@ -1775,6 +2007,7 @@ export const storeDb = {
       specs: string[];
       variants: string[];
       featured: boolean;
+      active: boolean;
       unitCode: ProductUnitCode;
       unitsPerPack: number;
     }>
@@ -1791,11 +2024,13 @@ export const storeDb = {
         ? Math.max(1, Math.floor(Number(data.unitsPerPack ?? existing.unitsPerPack ?? 1)))
         : PRODUCT_UNITS_META[nextUnitCode].defaultFactor;
 
+    const nextActive = data.active !== undefined ? Boolean(data.active) : existing.active !== false;
+
     db.prepare(
       `UPDATE products SET
         sku = ?, name = ?, brand = ?, category = ?, description = ?,
         price = ?, compare_at_price = ?, stock = ?, image_url = ?,
-        shipping_label = ?, specs_json = ?, variants_json = ?, featured = ?,
+        shipping_label = ?, specs_json = ?, variants_json = ?, featured = ?, active = ?,
         unit_code = ?, units_per_pack = ?
        WHERE id = ?`
     ).run(
@@ -1812,6 +2047,7 @@ export const storeDb = {
       JSON.stringify(data.specs ?? existing.specs),
       JSON.stringify(data.variants ?? existing.variants),
       data.featured !== undefined ? (data.featured ? 1 : 0) : existing.featured ? 1 : 0,
+      nextActive ? 1 : 0,
       nextUnitCode,
       nextUnitsPerPack,
       id
@@ -1841,6 +2077,8 @@ export const storeDb = {
     shippingReference: string;
     paymentMethod: PaymentMethod;
     paymentDetails: string;
+    operationNumber?: string;
+    paymentProofUrl?: string;
     paymentMode?: 'full' | 'partial' | 'cod';
     upfrontAmount?: number;
     items: Array<{ productId: number; variant: string; quantity: number }>;
@@ -1915,12 +2153,15 @@ export const storeDb = {
 
       // Allocate SUNAT Proforma series & correlativo (tipocomp = '10', e.g. P001)
       const profSerie = allocateNextCorrelativo('10', null, 'P001');
-      const pagoVerificado = input.paymentMethod !== 'contra_entrega' ? 1 : 0;
+      const pagoVerificado =
+        input.paymentMethod === 'visa' || input.paymentMethod === 'credito' ? 1 : 0;
 
       const randomNum = Math.floor(1000 + Math.random() * 8999);
       const trackingCode = `MRV-2026-${randomNum}`;
+      const emisorName =
+        this.getEmisor().nombreComercial || this.getEmisor().razonSocial || 'Tienda';
       const courier =
-        input.deliveryType === 'LOCAL' ? `Recojo en ${pickupLocalName}` : 'Mercova Express GPS';
+        input.deliveryType === 'LOCAL' ? `Recojo en ${pickupLocalName}` : `${emisorName} Express GPS`;
       const estimatedDelivery =
         input.deliveryType === 'LOCAL'
           ? 'Listo para recoger en 2 horas'
@@ -1933,11 +2174,12 @@ export const storeDb = {
             receipt_type, doc_type, doc_number, business_name,
             delivery_type, pickup_local_id, pickup_local_name,
             shipping_address, shipping_district, shipping_ubigeo, shipping_reference,
-            payment_method, payment_details, subtotal, op_gravadas, igv_amount, shipping_cost, total,
+            payment_method, payment_details, payment_operation_number, payment_proof_url,
+            subtotal, op_gravadas, igv_amount, shipping_cost, total,
             paid_upfront, balance_due,
             status, courier, estimated_delivery,
             tipocomp, serie, correlativo, estado_sunat, pago_verificado
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmado', ?, ?, '10', ?, ?, 'pendiente', ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmado', ?, ?, '10', ?, ?, 'pendiente', ?)`
         )
         .run(
           trackingCode,
@@ -1957,6 +2199,8 @@ export const storeDb = {
           input.shippingReference,
           input.paymentMethod,
           input.paymentDetails,
+          (input.operationNumber || '').trim().slice(0, 40),
+          (input.paymentProofUrl || '').trim().slice(0, 260),
           Number(subtotal.toFixed(2)),
           opGravadas,
           igvAmount,
@@ -2066,7 +2310,7 @@ export const storeDb = {
       ).run(
         orderId,
         paymentLabel,
-        'Centro de Pedidos Mercova — Lima',
+        `Centro de Pedidos ${emisorName} — Lima`,
         `Pedido ${trackingCode} registrado como Proforma SUNAT (${sunatDesc}). ${
           input.deliveryType === 'LOCAL'
             ? `Preparando para recojo en ${pickupLocalName}.`
@@ -2270,7 +2514,7 @@ export const storeDb = {
         comprobanteId,
         proforma.status,
         `${compLabel} ${compCode} emitida (SUNAT UBL 2.1)`,
-        'Facturación Electrónica Mercova',
+        `Facturación Electrónica ${emisor.nombreComercial || emisor.razonSocial || 'Tienda'}`,
         `Comprobante generado desde Proforma ${proforma.serie}-${padCorrelativo(proforma.correlativo)}.`,
         proforma.courier,
         latestProgress,
@@ -2295,7 +2539,7 @@ export const storeDb = {
         proformaId,
         proforma.status,
         `${compLabel} ${compCode} emitida`,
-        'Facturación Electrónica Mercova',
+        `Facturación Electrónica ${emisor.nombreComercial || emisor.razonSocial || 'Tienda'}`,
         `Tu Proforma ${proforma.serie}-${padCorrelativo(proforma.correlativo)} fue convertida a ${compLabel} ${compCode}.`,
         proforma.courier,
         latestProgress,
@@ -2866,6 +3110,295 @@ export const storeDb = {
     };
   },
 
+  getBusinessAnalytics(): BusinessAnalytics {
+    const baseStats = this.getStats();
+
+    const periodRow = db
+      .prepare(
+        `SELECT
+          COALESCE(SUM(CASE WHEN date(created_at) = date('now', 'localtime') THEN total ELSE 0 END), 0) AS rev_today,
+          COALESCE(SUM(CASE WHEN date(created_at) >= date('now', 'localtime', '-6 days') THEN total ELSE 0 END), 0) AS rev_7d,
+          COALESCE(SUM(CASE WHEN date(created_at) >= date('now', 'localtime', '-29 days') THEN total ELSE 0 END), 0) AS rev_30d,
+          COALESCE(SUM(CASE WHEN status = 'entregado' THEN 1 ELSE 0 END), 0) AS delivered_cnt,
+          COALESCE(SUM(CASE WHEN pago_verificado = 0 AND payment_method IN ('yape', 'plin') THEN 1 ELSE 0 END), 0) AS unverified_payments
+         FROM orders
+         WHERE estado_sunat NOT IN ('convertida', 'anulada')`
+      )
+      .get() as {
+      rev_today: number;
+      rev_7d: number;
+      rev_30d: number;
+      delivered_cnt: number;
+      unverified_payments: number;
+    };
+
+    const dailyRows = db
+      .prepare(
+        `SELECT date(created_at) AS d, COALESCE(SUM(total), 0) AS rev, COUNT(*) AS cnt
+         FROM orders
+         WHERE estado_sunat NOT IN ('convertida', 'anulada')
+           AND date(created_at) >= date('now', 'localtime', '-13 days')
+         GROUP BY date(created_at)
+         ORDER BY d ASC`
+      )
+      .all() as Array<{ d: string; rev: number; cnt: number }>;
+
+    const dailyMap = new Map(dailyRows.map((r) => [r.d, { rev: Number(r.rev || 0), cnt: Number(r.cnt || 0) }]));
+    const dailySales: BusinessAnalytics['dailySales'] = [];
+    const now = new Date();
+    for (let i = 13; i >= 0; i--) {
+      const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const yyyy = dt.getFullYear();
+      const mm = String(dt.getMonth() + 1).padStart(2, '0');
+      const dd = String(dt.getDate()).padStart(2, '0');
+      const iso = `${yyyy}-${mm}-${dd}`;
+      const hit = dailyMap.get(iso);
+      dailySales.push({
+        date: iso,
+        label: `${dd}/${mm}`,
+        revenue: hit ? hit.rev : 0,
+        orders: hit ? hit.cnt : 0,
+      });
+    }
+
+    const pmRows = db
+      .prepare(
+        `SELECT payment_method, COALESCE(SUM(total), 0) AS rev, COUNT(*) AS cnt
+         FROM orders
+         WHERE estado_sunat NOT IN ('convertida', 'anulada')
+         GROUP BY payment_method
+         ORDER BY rev DESC`
+      )
+      .all() as Array<{ payment_method: string; rev: number; cnt: number }>;
+
+    const receiptRows = db
+      .prepare(
+        `SELECT tipocomp, COALESCE(SUM(total), 0) AS rev, COUNT(*) AS cnt
+         FROM orders
+         WHERE estado_sunat NOT IN ('convertida', 'anulada')
+         GROUP BY tipocomp
+         ORDER BY rev DESC`
+      )
+      .all() as Array<{ tipocomp: string; rev: number; cnt: number }>;
+
+    const statusRows = db
+      .prepare(
+        `SELECT status, COUNT(*) AS cnt
+         FROM orders
+         WHERE estado_sunat NOT IN ('convertida', 'anulada')
+         GROUP BY status`
+      )
+      .all() as Array<{ status: string; cnt: number }>;
+
+    const topProductRows = db
+      .prepare(
+        `SELECT
+          oi.product_id,
+          COALESCE(p.name, oi.name) AS name,
+          COALESCE(p.sku, '-') AS sku,
+          COALESCE(p.category, 'Otros') AS category,
+          COALESCE(SUM(oi.quantity), 0) AS units_sold,
+          COALESCE(SUM(oi.unit_price * oi.quantity), 0) AS revenue,
+          COALESCE(p.stock, 0) AS current_stock
+         FROM order_items oi
+         INNER JOIN orders o ON o.id = oi.order_id
+         LEFT JOIN products p ON p.id = oi.product_id
+         WHERE o.estado_sunat NOT IN ('convertida', 'anulada')
+         GROUP BY oi.product_id
+         ORDER BY revenue DESC, units_sold DESC
+         LIMIT 6`
+      )
+      .all() as Array<{
+      product_id: number;
+      name: string;
+      sku: string;
+      category: string;
+      units_sold: number;
+      revenue: number;
+      current_stock: number;
+    }>;
+
+    const invRow = db
+      .prepare(
+        `SELECT
+          COUNT(*) AS total_products,
+          SUM(CASE WHEN COALESCE(active, 1) = 1 THEN 1 ELSE 0 END) AS active_products,
+          SUM(CASE WHEN COALESCE(active, 1) = 0 THEN 1 ELSE 0 END) AS suspended_products,
+          COALESCE(SUM(stock), 0) AS total_units,
+          COALESCE(SUM(CASE WHEN COALESCE(active, 1) = 1 THEN stock * price ELSE 0 END), 0) AS inv_value,
+          SUM(CASE WHEN stock <= 0 THEN 1 ELSE 0 END) AS out_of_stock,
+          SUM(CASE WHEN stock > 0 AND stock <= 5 THEN 1 ELSE 0 END) AS low_stock,
+          SUM(CASE WHEN stock > 5 THEN 1 ELSE 0 END) AS healthy_stock
+         FROM products`
+      )
+      .get() as {
+      total_products: number;
+      active_products: number | null;
+      suspended_products: number | null;
+      total_units: number;
+      inv_value: number;
+      out_of_stock: number | null;
+      low_stock: number | null;
+      healthy_stock: number | null;
+    };
+
+    const catRows = db
+      .prepare(
+        `SELECT
+          category,
+          COUNT(*) AS products,
+          COALESCE(SUM(stock), 0) AS units,
+          COALESCE(SUM(stock * price), 0) AS value
+         FROM products
+         GROUP BY category
+         ORDER BY value DESC, units DESC`
+      )
+      .all() as Array<{ category: string; products: number; units: number; value: number }>;
+
+    const localRows = db
+      .prepare(
+        `SELECT
+          l.id AS local_id,
+          l.nombre,
+          l.tipo,
+          COALESCE(SUM(CASE WHEN km.tipo_movimiento = 'ENTRADA' THEN km.cantidad WHEN km.tipo_movimiento = 'SALIDA' THEN -km.cantidad ELSE 0 END), 0) AS net_units,
+          COUNT(km.id) AS move_count
+         FROM locales l
+         LEFT JOIN kardex_movimientos km ON km.local_id = l.id
+         WHERE l.estado = 1
+         GROUP BY l.id
+         ORDER BY l.id ASC`
+      )
+      .all() as Array<{ local_id: number; nombre: string; tipo: string; net_units: number; move_count: number }>;
+
+    const totalKardexMoves = localRows.reduce((acc, r) => acc + Number(r.move_count || 0), 0);
+    const totalProdUnits = Number(invRow.total_units || 0);
+
+    const lowStockRows = db
+      .prepare(
+        `SELECT id, sku, name, category, stock, price, COALESCE(active, 1) AS active
+         FROM products
+         WHERE stock <= 5
+         ORDER BY stock ASC, name ASC
+         LIMIT 10`
+      )
+      .all() as Array<{
+      id: number;
+      sku: string;
+      name: string;
+      category: string;
+      stock: number;
+      price: number;
+      active: number;
+    }>;
+
+    const comprasRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(total), 0) AS total_30d, COUNT(*) AS cnt
+         FROM compras
+         WHERE date(created_at) >= date('now', 'localtime', '-29 days')`
+      )
+      .get() as { total_30d: number; cnt: number } | undefined;
+
+    const ncRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(total), 0) AS total_amt, COUNT(*) AS cnt
+         FROM notas_credito`
+      )
+      .get() as { total_amt: number; cnt: number } | undefined;
+
+    const creditRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(saldo_pendiente), 0) AS saldo, COUNT(*) AS cnt
+         FROM creditos
+         WHERE estado = 'activo'`
+      )
+      .get() as { saldo: number; cnt: number } | undefined;
+
+    return {
+      generatedAt: new Date().toISOString(),
+      sales: {
+        totalRevenue: baseStats.totalRevenue,
+        revenueToday: Number(periodRow.rev_today || 0),
+        revenueLast7Days: Number(periodRow.rev_7d || 0),
+        revenueLast30Days: Number(periodRow.rev_30d || 0),
+        totalOrders: baseStats.totalOrders,
+        activeShipments: baseStats.activeShipments,
+        deliveredOrders: Number(periodRow.delivered_cnt || 0),
+        averageTicket: baseStats.averageTicket,
+        pendingProformas: baseStats.pendingProformas,
+        emittedInvoices: baseStats.emittedInvoices,
+        unverifiedPayments: Number(periodRow.unverified_payments || 0),
+        activeCreditsBalance: Number(creditRow?.saldo || 0),
+        activeCreditsCount: Number(creditRow?.cnt || 0),
+        notasCreditoCount: Number(ncRow?.cnt || 0),
+        notasCreditoTotal: Number(ncRow?.total_amt || 0),
+        purchasesLast30Days: Number(comprasRow?.total_30d || 0),
+        purchasesCount30Days: Number(comprasRow?.cnt || 0),
+      },
+      inventory: {
+        totalProducts: Number(invRow.total_products || 0),
+        activeProducts: Number(invRow.active_products || 0),
+        suspendedProducts: Number(invRow.suspended_products || 0),
+        totalStockUnits: Number(invRow.total_units || 0),
+        inventoryValue: Number(invRow.inv_value || 0),
+        outOfStockCount: Number(invRow.out_of_stock || 0),
+        lowStockCount: Number(invRow.low_stock || 0),
+        healthyStockCount: Number(invRow.healthy_stock || 0),
+      },
+      dailySales,
+      salesByPaymentMethod: pmRows.map((r) => ({
+        method: String(r.payment_method),
+        revenue: Number(r.rev || 0),
+        count: Number(r.cnt || 0),
+      })),
+      salesByReceiptType: receiptRows.map((r) => ({
+        tipocomp: String(r.tipocomp),
+        revenue: Number(r.rev || 0),
+        count: Number(r.cnt || 0),
+      })),
+      ordersByStatus: statusRows.map((r) => ({
+        status: String(r.status),
+        count: Number(r.cnt || 0),
+      })),
+      topProducts: topProductRows.map((r) => ({
+        productId: Number(r.product_id),
+        name: String(r.name),
+        sku: String(r.sku),
+        category: String(r.category),
+        unitsSold: Number(r.units_sold || 0),
+        revenue: Number(r.revenue || 0),
+        currentStock: Number(r.current_stock || 0),
+      })),
+      stockByCategory: catRows.map((r) => ({
+        category: String(r.category),
+        products: Number(r.products || 0),
+        units: Number(r.units || 0),
+        value: Number(r.value || 0),
+      })),
+      stockByLocal: localRows.map((r, idx) => ({
+        localId: Number(r.local_id),
+        nombre: String(r.nombre),
+        tipo: String(r.tipo),
+        units:
+          totalKardexMoves > 0
+            ? Math.max(0, Number(r.net_units || 0))
+            : idx === 0
+              ? totalProdUnits
+              : 0,
+      })),
+      lowStockProducts: lowStockRows.map((r) => ({
+        id: Number(r.id),
+        sku: String(r.sku),
+        name: String(r.name),
+        category: String(r.category),
+        stock: Number(r.stock || 0),
+        price: Number(r.price || 0),
+        active: Boolean(r.active),
+      })),
+    };
+  },
+
   generateHostingerSqlDump(): string {
     const extPath = path.resolve(process.cwd(), 'hostinger_php_bridge', 'tienda_extension.sql');
     const extSql = fs.existsSync(extPath) ? fs.readFileSync(extPath, 'utf8') : '';
@@ -3199,9 +3732,9 @@ export const storeDb = {
       ).run(
         orderId,
         `${input.tipocomp === '10' ? 'Proforma' : input.tipocomp === '01' ? 'Factura' : 'Boleta'} ${trackingCode} emitida`,
-        local?.nombre || 'Tienda Mercova',
+        local?.nombre || this.getEmisor().nombreComercial || this.getEmisor().razonSocial || 'Tienda',
         `Emitida por personal de tienda (${input.formaPago}).`,
-        local?.nombre || 'Tienda Mercova'
+        local?.nombre || this.getEmisor().nombreComercial || this.getEmisor().razonSocial || 'Tienda'
       );
 
       if (docNumber) {
@@ -4110,41 +4643,203 @@ export const storeDb = {
     >[];
     const locales = this.listLocales();
     const localMap = new Map(locales.map((l) => [l.id, l.nombre]));
-    return rows.map((r) => ({
-      id: Number(r.id),
-      nombre: String(r.nombre),
-      usuario: String(r.usuario),
-      email: String(r.email || ''),
-      rol: String(r.rol) as 'admin' | 'vendedor',
-      localId: Number(r.local_id || 1),
-      localNombre: localMap.get(Number(r.local_id || 1)) || 'Local Principal',
-      activo: Boolean(r.activo),
-      createdAt: String(r.created_at),
-    }));
+    return rows.map((r) => {
+      const rawRol = String(r.rol || 'vendedor');
+      const rol: UserRole =
+        rawRol === 'superadmin' || rawRol === 'admin' || rawRol === 'vendedor'
+          ? rawRol
+          : 'vendedor';
+      return {
+        id: Number(r.id),
+        nombre: String(r.nombre),
+        usuario: String(r.usuario),
+        email: String(r.email || ''),
+        rol,
+        localId: Number(r.local_id || 1),
+        localNombre: localMap.get(Number(r.local_id || 1)) || 'Local Principal',
+        activo: Boolean(r.activo),
+        createdAt: String(r.created_at),
+      };
+    });
+  },
+
+  getUsuarioAuthByUsername(usuario: string): {
+    id: number;
+    nombre: string;
+    usuario: string;
+    rol: UserRole;
+    activo: boolean;
+    passwordHash: string;
+  } | null {
+    const normalized = usuario.trim().toLowerCase();
+    if (!normalized) return null;
+    const row = db
+      .prepare('SELECT id, nombre, usuario, rol, activo, password_hash FROM usuarios_erp WHERE usuario = ?')
+      .get(normalized) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const rawRol = String(row.rol || 'vendedor');
+    const rol: UserRole =
+      rawRol === 'superadmin' || rawRol === 'admin' || rawRol === 'vendedor'
+        ? rawRol
+        : 'vendedor';
+    return {
+      id: Number(row.id),
+      nombre: String(row.nombre),
+      usuario: String(row.usuario),
+      rol,
+      activo: Boolean(row.activo),
+      passwordHash: String(row.password_hash || ''),
+    };
+  },
+
+  getUsuarioErpById(id: number): UsuarioErp | null {
+    return this.listUsuariosErp().find((u) => u.id === id) || null;
   },
 
   createUsuarioErp(input: {
     nombre: string;
     usuario: string;
     email?: string;
-    rol: 'admin' | 'vendedor';
+    rol: UserRole;
     localId: number;
+    passwordHash?: string;
   }): UsuarioErp {
     const nombre = input.nombre.trim();
     const usuario = input.usuario.trim().toLowerCase();
     if (!nombre || !usuario) throw new Error('Nombre y usuario son obligatorios.');
+    if (!/^[a-z0-9._-]{3,40}$/.test(usuario)) {
+      throw new Error('El usuario debe tener entre 3 y 40 caracteres (letras, números, punto, guión).');
+    }
     const res = db
       .prepare(
-        `INSERT INTO usuarios_erp (nombre, usuario, email, rol, local_id, activo)
-         VALUES (?, ?, ?, ?, ?, 1)`
+        `INSERT INTO usuarios_erp (nombre, usuario, email, rol, local_id, activo, password_hash)
+         VALUES (?, ?, ?, ?, ?, 1, ?)`
       )
-      .run(nombre, usuario, (input.email || '').trim(), input.rol, input.localId || 1);
+      .run(
+        nombre,
+        usuario,
+        (input.email || '').trim(),
+        input.rol,
+        input.localId || 1,
+        input.passwordHash || ''
+      );
     const id = Number(res.lastInsertRowid);
     return this.listUsuariosErp().find((u) => u.id === id)!;
+  },
+
+  updateUsuarioPassword(id: number, passwordHash: string): UsuarioErp | null {
+    db.prepare('UPDATE usuarios_erp SET password_hash = ? WHERE id = ?').run(passwordHash, id);
+    return this.getUsuarioErpById(id);
   },
 
   toggleUsuarioErp(id: number, activo: boolean): UsuarioErp | null {
     db.prepare('UPDATE usuarios_erp SET activo = ? WHERE id = ?').run(activo ? 1 : 0, id);
     return this.listUsuariosErp().find((u) => u.id === id) || null;
+  },
+
+  listReclamaciones(): Reclamacion[] {
+    const rows = db
+      .prepare('SELECT * FROM reclamaciones ORDER BY id DESC LIMIT 200')
+      .all() as Record<string, unknown>[];
+    return rows.map(mapReclamacionRow);
+  },
+
+  createReclamacion(input: {
+    tipoDoc: SunatDocType;
+    nroDoc: string;
+    nombreCompleto: string;
+    domicilio: string;
+    telefono: string;
+    email: string;
+    esMenor?: boolean;
+    apoderado?: string;
+    bienTipo: ReclamacionBien;
+    montoReclamado: number;
+    nroPedido?: string;
+    descripcionBien: string;
+    tipo: ReclamacionTipo;
+    detalle: string;
+    pedidoConsumidor: string;
+  }): Reclamacion {
+    const nroDoc = input.nroDoc.replace(/\s+/g, '').trim();
+    const nombreCompleto = input.nombreCompleto.trim();
+    const domicilio = input.domicilio.trim();
+    const telefono = input.telefono.trim();
+    const email = input.email.trim();
+    const descripcionBien = input.descripcionBien.trim();
+    const detalle = input.detalle.trim();
+    const pedidoConsumidor = input.pedidoConsumidor.trim();
+
+    if (!nroDoc || !nombreCompleto || !domicilio || !telefono || !email) {
+      throw new Error('Completa todos los datos de identificación del consumidor.');
+    }
+    if (!descripcionBien || !detalle || !pedidoConsumidor) {
+      throw new Error('Completa la descripción del bien, el detalle y tu pedido concreto.');
+    }
+
+    const tx = db.transaction(() => {
+      const year = new Date().getFullYear();
+      const countRow = db
+        .prepare('SELECT COUNT(*) as c FROM reclamaciones WHERE codigo LIKE ?')
+        .get(`LR-${year}-%`) as { c: number };
+      const nextNum = Number(countRow?.c || 0) + 1;
+      const codigo = `LR-${year}-${String(nextNum).padStart(5, '0')}`;
+
+      const res = db
+        .prepare(
+          `INSERT INTO reclamaciones (
+            codigo, tipo_doc, nro_doc, nombre_completo, domicilio, telefono, email,
+            es_menor, apoderado, bien_tipo, monto_reclamado, nro_pedido, descripcion_bien,
+            tipo, detalle, pedido_consumidor, estado
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE')`
+        )
+        .run(
+          codigo,
+          input.tipoDoc,
+          nroDoc,
+          nombreCompleto,
+          domicilio,
+          telefono,
+          email,
+          input.esMenor ? 1 : 0,
+          (input.apoderado || '').trim(),
+          input.bienTipo,
+          Math.max(0, Number.isFinite(input.montoReclamado) ? Number(input.montoReclamado.toFixed(2)) : 0),
+          (input.nroPedido || '').trim(),
+          descripcionBien,
+          input.tipo,
+          detalle,
+          pedidoConsumidor
+        );
+
+      const id = Number(res.lastInsertRowid);
+      const row = db.prepare('SELECT * FROM reclamaciones WHERE id = ?').get(id) as Record<
+        string,
+        unknown
+      >;
+      return mapReclamacionRow(row);
+    });
+
+    return tx();
+  },
+
+  updateReclamacionEstado(
+    id: number,
+    estado: ReclamacionEstado,
+    respuestaProveedor: string
+  ): Reclamacion | null {
+    const existing = db.prepare('SELECT id FROM reclamaciones WHERE id = ?').get(id);
+    if (!existing) return null;
+    const fechaResp = estado === 'ATENDIDO' ? new Date().toISOString() : null;
+    db.prepare(
+      `UPDATE reclamaciones
+       SET estado = ?, respuesta_proveedor = ?, fecha_respuesta = COALESCE(?, fecha_respuesta)
+       WHERE id = ?`
+    ).run(estado, respuestaProveedor.trim(), fechaResp, id);
+    const row = db.prepare('SELECT * FROM reclamaciones WHERE id = ?').get(id) as Record<
+      string,
+      unknown
+    >;
+    return mapReclamacionRow(row);
   },
 };

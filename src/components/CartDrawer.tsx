@@ -1,11 +1,18 @@
 import React from 'react';
 import { ArrowRight, Banknote, Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
-import { formatPEN, type CartItem, type PaymentMethod } from '../types';
+import {
+  DEFAULT_PAYMENT_METHODS,
+  formatPEN,
+  type CartItem,
+  type PaymentMethod,
+  type PaymentMethodConfig,
+} from '../types';
 import { SafeImage } from './SafeImage';
 
 interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
+  enabledMethods?: PaymentMethodConfig;
   selectedPaymentMethod: PaymentMethod;
   onSelectPaymentMethod: (method: PaymentMethod) => void;
   onClose: () => void;
@@ -29,6 +36,7 @@ const QUICK_PAYMENT_METHODS: Array<{
 export const CartDrawer: React.FC<CartDrawerProps> = ({
   open,
   items,
+  enabledMethods = DEFAULT_PAYMENT_METHODS,
   selectedPaymentMethod,
   onSelectPaymentMethod,
   onClose,
@@ -37,6 +45,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onCheckout,
 }) => {
   if (!open) return null;
+
+  const visibleMethods = QUICK_PAYMENT_METHODS.filter((pm) => enabledMethods[pm.id]);
 
   const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
   const freeShippingThreshold = 250;
@@ -200,8 +210,20 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-5 gap-1.5" role="radiogroup" aria-label="Forma de pago">
-                {QUICK_PAYMENT_METHODS.map((pm) => {
+              <div
+                className={`grid gap-1.5 ${
+                  visibleMethods.length <= 2
+                    ? 'grid-cols-2'
+                    : visibleMethods.length === 3
+                      ? 'grid-cols-3'
+                      : visibleMethods.length === 4
+                        ? 'grid-cols-4'
+                        : 'grid-cols-5'
+                }`}
+                role="radiogroup"
+                aria-label="Forma de pago"
+              >
+                {visibleMethods.map((pm) => {
                   const active = selectedPaymentMethod === pm.id;
                   return (
                     <button
@@ -226,7 +248,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               <p className="mt-1.5 text-[11px] text-slate-500">
                 {selectedPaymentMethod === 'contra_entrega'
                   ? 'Pagarás el 100% en efectivo o POS móvil cuando entreguemos tu pedido.'
-                  : 'Puedes pagar el 100% ahora o abonar una parte y dejar el saldo en efectivo contra entrega.'}
+                  : enabledMethods.contra_entrega
+                    ? 'Puedes pagar el 100% ahora o abonar una parte y dejar el saldo en efectivo contra entrega.'
+                    : 'Pago 100% en línea con comprobante electrónico SUNAT.'}
               </p>
             </div>
 

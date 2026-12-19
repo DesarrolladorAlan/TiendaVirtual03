@@ -26,7 +26,7 @@ class AppErrorBoundary extends React.Component<
               Ocurrió un problema inesperado
             </h1>
             <p className="text-sm text-slate-600">
-              Recarga la vista para restablecer la interfaz de Mercova.
+              Recarga la vista para restablecer la interfaz de la tienda.
             </p>
             <button
               type="button"

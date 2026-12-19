@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
   ArrowRightLeft,
+  BarChart3,
   BellRing,
+  BookOpen,
   Building2,
   CalendarClock,
   CheckCircle2,
@@ -10,10 +12,13 @@ import {
   Database,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   FileCheck2,
   FilePlus2,
   FileText,
   HandCoins,
+  Image as ImageIcon,
   KeyRound,
   LogOut,
   Menu,
@@ -32,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_PAYMENT_METHODS,
   formatPEN,
   formatSunatCorrelativo,
   ORDER_STATUS_META,
@@ -46,17 +52,22 @@ import {
   type NotaCredito,
   type Order,
   type OrderStatus,
+  type PaymentMethod,
+  type PaymentMethodConfig,
   type Product,
   type ProductUnitCode,
   type StoreLocal,
   type StoreStats,
   type SunatSeries,
   type UbigeoEntry,
+  type UserRole,
 } from '../types';
 import { SafeImage } from './SafeImage';
 import { SunatDocumentModal, type SunatModalDocument } from './SunatDocumentModal';
 import { SunatGuiasNotasTab } from './SunatGuiasNotasTab';
 import { ErpModulesTabs, type ErpSectionId } from './ErpModulesTabs';
+import { AnalyticsDashboardTab } from './AnalyticsDashboardTab';
+import { ReclamacionesAdminTab } from './ReclamacionesAdminTab';
 
 interface SellerPanelViewProps {
   adminToken: string | null;
@@ -64,6 +75,7 @@ interface SellerPanelViewProps {
   products: Product[];
   onProductsChanged: () => void;
   onOpenTracking: (code: string) => void;
+  onEmisorChanged?: (emisor: EmisorConfig) => void;
 }
 
 const STUDIO_PRESETS = [
@@ -103,20 +115,26 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
   products,
   onProductsChanged,
   onOpenTracking,
+  onEmisorChanged,
 }) => {
   const [authStatus, setAuthStatus] = useState<{
     loading: boolean;
     needsSetup: boolean;
     envConfigured: boolean;
   }>({ loading: true, needsSetup: false, envConfigured: false });
+  const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [userRole, setUserRole] = useState<UserRole | null>(null);
+  const [userDisplayName, setUserDisplayName] = useState('');
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ErpSectionId>('pedidos');
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [adminProducts, setAdminProducts] = useState<Product[]>([]);
+  const [togglingProductId, setTogglingProductId] = useState<number | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [stats, setStats] = useState<StoreStats | null>(null);
   const [emisor, setEmisor] = useState<EmisorConfig | null>(null);
@@ -125,6 +143,11 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
   const [locales, setLocales] = useState<StoreLocal[]>([]);
   const [guias, setGuias] = useState<GuiaRemision[]>([]);
   const [notasCredito, setNotasCredito] = useState<NotaCredito[]>([]);
+  const [paymentMethodsConfig, setPaymentMethodsConfig] = useState<PaymentMethodConfig>({
+    ...DEFAULT_PAYMENT_METHODS,
+  });
+  const [savingPaymentMethod, setSavingPaymentMethod] = useState<PaymentMethod | null>(null);
+  const [previewProof, setPreviewProof] = useState<{ url: string; label: string } | null>(null);
   const [modalDoc, setModalDoc] = useState<SunatModalDocument | null>(null);
   const [guiasSubMode, setGuiasSubMode] = useState<'guia' | 'nc' | 'emisor'>('guia');
   const [prefillGuiaOrder, setPrefillGuiaOrder] = useState<Order | null>(null);
@@ -138,7 +161,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
   // Product Form State
   const [editingProductId, setEditingProductId] = useState<number | null>(null);
   const [formName, setFormName] = useState('');
-  const [formBrand, setFormBrand] = useState('Mercova');
+  const [formBrand, setFormBrand] = useState('');
   const [formCategory, setFormCategory] = useState('Audio');
   const [formPrice, setFormPrice] = useState('');
   const [formComparePrice, setFormComparePrice] = useState('');
@@ -180,19 +203,47 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
     if (!adminToken) return;
     try {
       const headers = { Authorization: `Bearer ${adminToken}` };
-      const [ordersRes, statsRes, emisorRes, seriesRes, ubigRes, localesRes, guiasRes, ncRes] =
-        await Promise.all([
-          fetch('/api/admin/orders', { headers }),
-          fetch('/api/admin/stats', { headers }),
-          fetch('/api/admin/emisor', { headers }),
-          fetch('/api/admin/series', { headers }),
-          fetch('/api/admin/ubigeos', { headers }),
-          fetch('/api/admin/locales', { headers }),
-          fetch('/api/admin/guias', { headers }),
-          fetch('/api/admin/notas-credito', { headers }),
-        ]);
+      const meRes = await fetch('/api/admin/me', { headers });
+      if (meRes.status === 401) {
+        onAdminTokenChange(null);
+        setUserRole(null);
+        return;
+      }
+      let resolvedRole: UserRole = 'vendedor';
+      if (meRes.ok) {
+        const me = (await meRes.json()) as { role: UserRole; displayName?: string };
+        resolvedRole = me.role;
+        setUserRole(me.role);
+        setUserDisplayName(me.displayName || me.role);
+      }
+
+      const emisorEndpoint = resolvedRole === 'superadmin' ? '/api/admin/emisor' : '/api/emisor';
+      const [
+        ordersRes,
+        statsRes,
+        emisorRes,
+        seriesRes,
+        ubigRes,
+        localesRes,
+        guiasRes,
+        ncRes,
+        adminProdsRes,
+        pmRes,
+      ] = await Promise.all([
+        fetch('/api/admin/orders', { headers }),
+        fetch('/api/admin/stats', { headers }),
+        fetch(emisorEndpoint, resolvedRole === 'superadmin' ? { headers } : undefined),
+        fetch('/api/admin/series', { headers }),
+        fetch('/api/admin/ubigeos', { headers }),
+        fetch('/api/admin/locales', { headers }),
+        fetch('/api/admin/guias', { headers }),
+        fetch('/api/admin/notas-credito', { headers }),
+        fetch('/api/admin/products', { headers }),
+        fetch('/api/admin/payment-methods', { headers }),
+      ]);
       if (ordersRes.status === 401 || statsRes.status === 401) {
         onAdminTokenChange(null);
+        setUserRole(null);
         return;
       }
       const ordersData = (await ordersRes.json()) as Order[];
@@ -205,6 +256,13 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       if (localesRes.ok) setLocales((await localesRes.json()) as StoreLocal[]);
       if (guiasRes.ok) setGuias((await guiasRes.json()) as GuiaRemision[]);
       if (ncRes.ok) setNotasCredito((await ncRes.json()) as NotaCredito[]);
+      if (adminProdsRes.ok) setAdminProducts((await adminProdsRes.json()) as Product[]);
+      if (pmRes.ok) setPaymentMethodsConfig((await pmRes.json()) as PaymentMethodConfig);
+
+      if (resolvedRole !== 'superadmin') {
+        setActiveTab((prev) => (prev === 'hostinger' ? 'pedidos' : prev));
+        setGuiasSubMode((prev) => (prev === 'emisor' ? 'guia' : prev));
+      }
 
       setOrderDrafts((prev) => {
         const next = { ...prev };
@@ -253,7 +311,11 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
+        body: JSON.stringify(
+          authStatus.needsSetup
+            ? { password: passwordInput }
+            : { username: usernameInput.trim(), password: passwordInput }
+        ),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -261,7 +323,10 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       }
       setPasswordInput('');
       setConfirmPasswordInput('');
+      setUsernameInput('');
       setAuthStatus((prev) => ({ ...prev, needsSetup: false }));
+      if (data.role) setUserRole(data.role as UserRole);
+      if (data.displayName) setUserDisplayName(String(data.displayName));
       onAdminTokenChange(data.token);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Error de autenticación.');
@@ -277,13 +342,74 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
     }
+    setUserRole(null);
+    setUserDisplayName('');
+    setAdminProducts([]);
     onAdminTokenChange(null);
+  };
+
+  const handleToggleProductActive = async (p: Product) => {
+    if (!adminToken) return;
+    setTogglingProductId(p.id);
+    setFeedbackMsg('');
+    const nextActive = p.active === false;
+    try {
+      const res = await fetch(`/api/admin/products/${p.id}/toggle-active`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ active: nextActive }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo cambiar el estado del producto.');
+      setFeedbackMsg(
+        nextActive
+          ? `Producto "${p.name}" reactivado y visible nuevamente en la web.`
+          : `Producto "${p.name}" suspendido. Ya no aparece en la tienda web.`
+      );
+      await loadAdminData();
+      onProductsChanged();
+    } catch (err) {
+      setFeedbackMsg(err instanceof Error ? err.message : 'Error al suspender/reactivar producto.');
+    } finally {
+      setTogglingProductId(null);
+    }
+  };
+
+  const handleTogglePaymentMethod = async (method: PaymentMethod) => {
+    if (!adminToken) return;
+    const nextValue = !paymentMethodsConfig[method];
+    const nextConfig: PaymentMethodConfig = { ...paymentMethodsConfig, [method]: nextValue };
+    setSavingPaymentMethod(method);
+    setFeedbackMsg('');
+    try {
+      const res = await fetch('/api/admin/payment-methods', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(nextConfig),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo actualizar la forma de pago.');
+      setPaymentMethodsConfig(data as PaymentMethodConfig);
+      setFeedbackMsg(
+        `${PAYMENT_METHOD_LABELS[method]} ${nextValue ? 'habilitado' : 'deshabilitado'} en la tienda web al instante.`
+      );
+    } catch (err) {
+      setFeedbackMsg(err instanceof Error ? err.message : 'Error al cambiar forma de pago.');
+    } finally {
+      setSavingPaymentMethod(null);
+    }
   };
 
   const resetProductForm = () => {
     setEditingProductId(null);
     setFormName('');
-    setFormBrand('Mercova');
+    setFormBrand(emisor?.nombreComercial || emisor?.razonSocial || '');
     setFormCategory('Audio');
     setFormPrice('');
     setFormComparePrice('');
@@ -356,7 +482,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       const payload = {
         sku: formSku.trim() || undefined,
         name: formName.trim(),
-        brand: formBrand.trim() || 'Mercova',
+        brand: formBrand.trim() || emisor?.nombreComercial || emisor?.razonSocial || 'Tienda',
         category: formCategory,
         description: formDescription.trim(),
         price: Number(formPrice),
@@ -658,9 +784,25 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
             <div className="mt-6 h-10 bg-slate-100 rounded-xl animate-pulse" />
           ) : (
             <form onSubmit={handleAuthSubmit} className="mt-6 space-y-4">
+              {!authStatus.needsSetup && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Usuario (opcional, solo personal ERP)
+                  </label>
+                  <input
+                    type="text"
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    placeholder="Vacío = acceso Superadmin"
+                    autoComplete="username"
+                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {authStatus.needsSetup ? 'Nueva clave de administrador' : 'Clave de administrador'}
+                  {authStatus.needsSetup ? 'Nueva clave maestra Superadmin' : 'Clave de acceso'}
                 </label>
                 <input
                   type="password"
@@ -669,6 +811,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   placeholder="Mínimo 6 caracteres"
+                  autoComplete={authStatus.needsSetup ? 'new-password' : 'current-password'}
                   className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8]"
                 />
               </div>
@@ -732,6 +875,16 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       icon: React.ReactNode;
     }>;
   }> = [
+    {
+      group: 'Resumen Ejecutivo',
+      items: [
+        {
+          id: 'indicadores',
+          label: 'Indicadores y Reportes',
+          icon: <BarChart3 className="w-4 h-4 shrink-0" />,
+        },
+      ],
+    },
     {
       group: 'Facturación y Ventas',
       items: [
@@ -853,19 +1006,40 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
           icon: <Users className="w-4 h-4 shrink-0" />,
         },
         {
-          id: 'guias_notas',
-          subMode: 'emisor',
-          label: 'Configuración Emisor SUNAT',
-          icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+          id: 'formas_pago',
+          label: 'Formas de Pago',
+          icon: <CreditCard className="w-4 h-4 shrink-0" />,
         },
+        ...(userRole === 'superadmin'
+          ? [
+              {
+                id: 'guias_notas' as ErpSectionId,
+                subMode: 'emisor' as const,
+                label: 'Config. Emisor y QR Yape/Plin',
+                icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+              },
+            ]
+          : []),
         {
-          id: 'hostinger',
-          label: 'Base de Datos Hostinger',
-          icon: <Database className="w-4 h-4 shrink-0" />,
+          id: 'reclamaciones',
+          label: 'Libro de Reclamaciones',
+          icon: <BookOpen className="w-4 h-4 shrink-0" />,
         },
+        ...(userRole === 'superadmin'
+          ? [
+              {
+                id: 'hostinger' as ErpSectionId,
+                label: 'Base de Datos Hostinger',
+                icon: <Database className="w-4 h-4 shrink-0" />,
+              },
+            ]
+          : []),
       ],
     },
   ];
+
+  const isSuperAdmin = userRole === 'superadmin';
+  const catalogProducts = adminProducts.length > 0 ? adminProducts : products;
 
   const normalizedQuery = sidebarSearch.trim().toLowerCase();
   const filteredGroups = menuGroups
@@ -936,14 +1110,26 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
           }`}
         >
           <div className="px-2 pt-1 pb-3 border-b border-slate-800 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-bold tracking-wide text-white uppercase">FE MERCOVA ERP</p>
-              <p className="text-[11px] text-slate-400">
-                {emisor ? `${emisor.ruc} · ${emisor.razonSocial.slice(0, 22)}` : 'Administrador'}
+            <div className="min-w-0">
+              <p className="text-xs font-bold tracking-wide text-white uppercase truncate">
+                {emisor?.nombreComercial || emisor?.razonSocial || 'Panel ERP'}
+              </p>
+              <p className="text-[11px] text-slate-400 truncate">
+                {userDisplayName || (emisor ? `${emisor.ruc}` : 'Panel')}
               </p>
             </div>
-            <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 rounded">
-              SUNAT
+            <span
+              className={`px-2 py-0.5 text-[10px] font-semibold rounded shrink-0 ${
+                isSuperAdmin
+                  ? 'bg-[#3B82F6]/25 text-blue-200'
+                  : 'bg-emerald-500/20 text-emerald-300'
+              }`}
+            >
+              {userRole === 'superadmin'
+                ? 'SUPERADMIN'
+                : userRole === 'admin'
+                  ? 'ADMIN'
+                  : 'VENDEDOR'}
             </span>
           </div>
 
@@ -1005,9 +1191,9 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
         {/* Main Workspace Content */}
         <div className="lg:col-span-9 xl:col-span-9 min-w-0 space-y-6">
 
-      {/* KPI Summary Row (4-column tabular metrics) */}
+      {/* KPI Summary Row (3-column tabular metrics) */}
       {stats && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 my-7">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 my-7">
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
             <p className="text-xs text-slate-500">Ventas acumuladas</p>
             <p className="mt-1.5 font-mono tabular-nums text-2xl font-semibold text-slate-900">
@@ -1030,21 +1216,17 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
             </p>
           </div>
           <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
-            <p className="text-xs text-slate-500">Productos publicados</p>
+            <p className="text-xs text-slate-500">Productos en catálogo</p>
             <p className="mt-1.5 font-mono tabular-nums text-2xl font-semibold text-slate-900">
-              {stats.totalProducts}
+              {catalogProducts.filter((p) => p.active !== false).length}
+              {catalogProducts.some((p) => p.active === false) && (
+                <span className="ml-2 text-xs font-medium text-amber-700">
+                  ({catalogProducts.filter((p) => p.active === false).length} susp.)
+                </span>
+              )}
             </p>
             <p className="mt-1 text-xs text-slate-500 tabular-nums">
               {stats.lowStockCount} con stock bajo
-            </p>
-          </div>
-          <div className="bg-white border border-slate-200/80 rounded-2xl p-5">
-            <p className="text-xs text-slate-500">Compatibilidad SQL</p>
-            <p className="mt-1.5 font-display text-lg font-semibold text-slate-900">
-              MySQL / MariaDB
-            </p>
-            <p className="mt-1 text-xs text-emerald-700 font-medium">
-              Listo para phpMyAdmin Hostinger
             </p>
           </div>
         </div>
@@ -1343,7 +1525,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <h2 className="font-display text-lg font-semibold text-slate-900">
-                Inventario activo ({products.length})
+                Inventario ({catalogProducts.length})
               </h2>
               <span className="text-xs text-slate-500">Sincronizado en tiempo real</span>
             </div>
@@ -1354,76 +1536,130 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
                   <tr className="border-b border-slate-100 text-[11px] font-medium text-slate-500 bg-[#FAF9F7]">
                     <th className="py-3 px-5">Producto</th>
                     <th className="py-3 px-4">Precio</th>
-                    <th className="py-3 px-4">Stock</th>
+                    <th className="py-3 px-4">Stock / Estado</th>
                     <th className="py-3 px-5 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {products.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3.5 px-5">
-                        <div className="flex items-center gap-3">
-                          <div className="w-12 h-10 rounded-lg overflow-hidden bg-[#F3F1ED] shrink-0">
-                            <SafeImage
-                              src={p.imageUrl}
-                              alt={p.name}
-                              position={p.imagePosition}
-                              className="w-full h-full"
-                            />
+                  {catalogProducts.map((p) => {
+                    const isSuspended = p.active === false;
+                    return (
+                      <tr
+                        key={p.id}
+                        className={`transition-colors ${
+                          isSuspended ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="py-3.5 px-5">
+                          <div className="flex items-center gap-3">
+                            <div
+                              className={`w-12 h-10 rounded-lg overflow-hidden bg-[#F3F1ED] shrink-0 ${
+                                isSuspended ? 'opacity-60 grayscale' : ''
+                              }`}
+                            >
+                              <SafeImage
+                                src={p.imageUrl}
+                                alt={p.name}
+                                position={p.imagePosition}
+                                className="w-full h-full"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <p className="font-semibold text-slate-900 truncate max-w-[190px]">
+                                  {p.name}
+                                </p>
+                                {isSuspended && (
+                                  <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-200 rounded shrink-0">
+                                    Suspendido
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500">
+                                {p.category} · <span className="font-mono">{p.sku}</span> ·{' '}
+                                <span className="font-mono text-slate-700">
+                                  {PRODUCT_UNITS_META[p.unitCode || 'NIU']?.label || 'Unidades'}
+                                  {(p.unitCode === 'BX' || (p.unitsPerPack || 1) > 1) &&
+                                    ` (x${p.unitsPerPack || 1})`}
+                                </span>
+                              </p>
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-900 truncate max-w-[220px]">
-                              {p.name}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              {p.category} · <span className="font-mono">{p.sku}</span> ·{' '}
-                              <span className="font-mono text-slate-700">
-                                {PRODUCT_UNITS_META[p.unitCode || 'NIU']?.label || 'Unidades'}
-                                {(p.unitCode === 'BX' || (p.unitsPerPack || 1) > 1) &&
-                                  ` (x${p.unitsPerPack || 1})`}
-                              </span>
-                            </p>
+                        </td>
+                        <td className="py-3.5 px-4 font-mono tabular-nums text-xs font-semibold text-slate-900 whitespace-nowrap">
+                          {formatPEN(p.price)}
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span
+                            className={`text-xs font-mono tabular-nums font-medium ${
+                              p.stock === 0
+                                ? 'text-rose-600'
+                                : p.stock <= 5
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                            }`}
+                          >
+                            {p.stock === 0 ? 'Agotado' : `${p.stock} uds.`}
+                          </span>
+                          <p
+                            className={`text-[10px] font-medium ${
+                              isSuspended ? 'text-amber-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {isSuspended ? 'Oculto en la web' : 'Visible en la web'}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={togglingProductId === p.id}
+                              onClick={() => handleToggleProductActive(p)}
+                              title={
+                                isSuspended
+                                  ? 'Reactivar y mostrar en la web'
+                                  : 'Suspender y ocultar de la web'
+                              }
+                              aria-label={isSuspended ? `Reactivar ${p.name}` : `Suspender ${p.name}`}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                                isSuspended
+                                  ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+                                  : 'text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200'
+                              }`}
+                            >
+                              {isSuspended ? (
+                                <>
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Reactivar</span>
+                                </>
+                              ) : (
+                                <>
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                  <span>Suspender</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditProduct(p)}
+                              className="p-2 rounded-lg text-slate-600 hover:text-[#1D4ED8] hover:bg-slate-100 transition-colors"
+                              aria-label={`Editar ${p.name}`}
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteProduct(p)}
+                              className="p-2 rounded-lg text-slate-600 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              aria-label={`Eliminar ${p.name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono tabular-nums text-xs font-semibold text-slate-900 whitespace-nowrap">
-                        {formatPEN(p.price)}
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span
-                          className={`text-xs font-mono tabular-nums font-medium ${
-                            p.stock === 0
-                              ? 'text-rose-600'
-                              : p.stock <= 5
-                                ? 'text-amber-700'
-                                : 'text-emerald-700'
-                          }`}
-                        >
-                          {p.stock === 0 ? 'Agotado' : `${p.stock} uds.`}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => startEditProduct(p)}
-                            className="p-2 rounded-lg text-slate-600 hover:text-[#1D4ED8] hover:bg-slate-100 transition-colors"
-                            aria-label={`Editar ${p.name}`}
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteProduct(p)}
-                            className="p-2 rounded-lg text-slate-600 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                            aria-label={`Eliminar ${p.name}`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1523,6 +1759,30 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
                           {formatPEN(order.total)}
                         </span>
                       </p>
+                      {(order.operationNumber || order.paymentProofUrl) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {order.operationNumber && (
+                            <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[11px] font-semibold text-slate-800">
+                              Nro. Op.: {order.operationNumber}
+                            </span>
+                          )}
+                          {order.paymentProofUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewProof({
+                                  url: order.paymentProofUrl!,
+                                  label: `Comprobante ${PAYMENT_METHOD_LABELS[order.paymentMethod]} · ${order.trackingCode}${order.operationNumber ? ` (Op. ${order.operationNumber})` : ''}`,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-[#1D4ED8]/10 hover:bg-[#1D4ED8]/15 text-[#1D4ED8] text-[11px] font-semibold transition-colors"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              <span>Ver foto de comprobante</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {order.balanceDueOnDelivery > 0 && (
                         <p className="font-medium text-amber-800">
                           Adelanto: <span className="font-mono">{formatPEN(order.paidUpfront)}</span> ·
@@ -1796,25 +2056,29 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
           series={sunatSeries}
           ubigeos={ubigeos}
           orders={orders}
-          products={products}
+          products={catalogProducts}
           guias={guias}
           notasCredito={notasCredito}
           initialSubMode={guiasSubMode}
+          canEditEmisor={isSuperAdmin}
           prefillGuiaOrder={prefillGuiaOrder}
           prefillNcOrder={prefillNcOrder}
           onRefreshAll={async () => {
             onProductsChanged();
             await loadAdminData();
           }}
-          onEmisorUpdated={(updated) => setEmisor(updated)}
+          onEmisorUpdated={(updated) => {
+            setEmisor(updated);
+            onEmisorChanged?.(updated);
+          }}
           onOpenModal={(doc) => setModalDoc(doc)}
           onDownloadXml={handleDownloadXml}
           onFeedback={(msg) => setFeedbackMsg(msg)}
         />
       )}
 
-      {/* TAB 4: Hostinger PHP + MySQL SUNAT Integration (u619026678_db_k7m2x9) */}
-      {activeTab === 'hostinger' && (
+      {/* TAB 4: Hostinger PHP + MySQL SUNAT Integration (u619026678_db_k7m2x9) — Superadmin Only */}
+      {activeTab === 'hostinger' && isSuperAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-7 space-y-5">
             <div className="flex items-center gap-2.5 text-[#1D4ED8]">
@@ -1952,15 +2216,119 @@ CREATE TABLE IF NOT EXISTS tienda_tracking (
         </div>
       )}
 
+      {activeTab === 'reclamaciones' && (
+        <ReclamacionesAdminTab
+          adminToken={adminToken}
+          onFeedback={(msg) => setFeedbackMsg(msg)}
+        />
+      )}
+
+      {/* TAB: Formas de Pago habilitadas en la web */}
+      {activeTab === 'formas_pago' && (
+        <div className="max-w-3xl bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 space-y-5">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-slate-900 flex items-center gap-2">
+              <CreditCard className="w-5 h-5 text-[#1D4ED8]" />
+              <span>Formas de pago habilitadas en la tienda web</span>
+            </h2>
+            <p className="mt-1 text-sm text-slate-600 leading-relaxed">
+              Activa o desactiva qué métodos pueden elegir los clientes al comprar. Los cambios se
+              aplican al instante en el carrito, en el checkout y en la validación de pedidos del
+              servidor (debe quedar al menos una forma activa).
+            </p>
+          </div>
+
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+            {(
+              [
+                {
+                  id: 'visa' as PaymentMethod,
+                  title: 'Visa (Débito / Crédito)',
+                  desc: 'Pago con tarjeta Visa en 1 pago o cuotas desde el checkout.',
+                  accent: 'text-[#1A1F71]',
+                },
+                {
+                  id: 'yape' as PaymentMethod,
+                  title: 'Yape (QR / Número)',
+                  desc: 'Solicita al cliente el número de operación obligatorio y foto opcional del comprobante.',
+                  accent: 'text-[#742284]',
+                },
+                {
+                  id: 'plin' as PaymentMethod,
+                  title: 'Plin (QR / Número)',
+                  desc: 'Solicita al cliente el número de operación obligatorio y foto opcional del comprobante.',
+                  accent: 'text-[#00A3A1]',
+                },
+                {
+                  id: 'contra_entrega' as PaymentMethod,
+                  title: 'Efectivo (Contra entrega)',
+                  desc: 'Permite pagar al recibir el pedido y habilita la opción de adelanto + saldo contra entrega.',
+                  accent: 'text-emerald-700',
+                },
+                {
+                  id: 'credito' as PaymentMethod,
+                  title: 'Crédito (Mastercard / Amex)',
+                  desc: 'Pago con tarjetas de crédito Mastercard o American Express en cuotas.',
+                  accent: 'text-slate-900',
+                },
+              ] as const
+            ).map((pm) => {
+              const enabled = paymentMethodsConfig[pm.id];
+              const isSaving = savingPaymentMethod === pm.id;
+              return (
+                <div
+                  key={pm.id}
+                  className="p-4 sm:p-5 flex items-center justify-between gap-4 bg-white hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <p className={`font-display text-sm font-bold ${pm.accent}`}>{pm.title}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">{pm.desc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    disabled={isSaving}
+                    onClick={() => handleTogglePaymentMethod(pm.id)}
+                    className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                      enabled
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                        : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {isSaving
+                      ? 'Guardando...'
+                      : enabled
+                        ? 'Activa en la web'
+                        : 'Desactivada'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'indicadores' && (
+        <AnalyticsDashboardTab
+          adminToken={adminToken}
+          onNavigate={(section) => selectMenuItem(section)}
+        />
+      )}
+
       {/* ERP Operational Modules (Proforma POS, Pagos, Créditos, Compras, Stock, Kardex, Locales, Traslados, Directorio, Usuarios) */}
-      {activeTab !== 'productos' &&
+      {activeTab !== 'indicadores' &&
+        activeTab !== 'productos' &&
         activeTab !== 'pedidos' &&
         activeTab !== 'guias_notas' &&
+        activeTab !== 'reclamaciones' &&
+        activeTab !== 'formas_pago' &&
         activeTab !== 'hostinger' && (
           <ErpModulesTabs
             section={activeTab}
             adminToken={adminToken}
-            products={products}
+            currentUserRole={userRole || 'vendedor'}
+            products={catalogProducts}
             orders={orders}
             locales={locales}
             emisor={emisor}
@@ -1983,6 +2351,40 @@ CREATE TABLE IF NOT EXISTS tienda_tracking (
           documentData={modalDoc}
           onDownloadXml={handleDownloadXml}
         />
+      )}
+
+      {previewProof && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Vista previa de comprobante de pago"
+          onClick={() => setPreviewProof(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-[#FAF9F7]">
+              <p className="text-xs font-semibold text-slate-900 truncate">{previewProof.label}</p>
+              <button
+                type="button"
+                onClick={() => setPreviewProof(null)}
+                aria-label="Cerrar vista previa"
+                className="p-1.5 rounded-lg hover:bg-slate-200/70 text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-100 flex items-center justify-center">
+              <img
+                src={previewProof.url}
+                alt={previewProof.label}
+                className="max-h-[70vh] w-auto rounded-xl object-contain bg-white border border-slate-200"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

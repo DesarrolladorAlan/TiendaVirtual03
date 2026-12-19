@@ -7,8 +7,10 @@ import {
   FileText,
   Plus,
   RotateCcw,
+  ShieldCheck,
   Trash2,
   Truck,
+  Upload,
 } from 'lucide-react';
 import {
   formatPEN,
@@ -36,6 +38,7 @@ interface SunatGuiasNotasTabProps {
   guias: GuiaRemision[];
   notasCredito: NotaCredito[];
   initialSubMode?: 'guia' | 'nc' | 'emisor';
+  canEditEmisor?: boolean;
   prefillGuiaOrder?: Order | null;
   prefillNcOrder?: Order | null;
   onRefreshAll: () => Promise<void>;
@@ -55,6 +58,7 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
   guias,
   notasCredito,
   initialSubMode = 'guia',
+  canEditEmisor = false,
   prefillGuiaOrder,
   prefillNcOrder,
   onRefreshAll,
@@ -63,11 +67,13 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
   onDownloadXml,
   onFeedback,
 }) => {
-  const [subMode, setSubMode] = useState<'guia' | 'nc' | 'emisor'>(initialSubMode);
+  const safeInitial: 'guia' | 'nc' | 'emisor' =
+    initialSubMode === 'emisor' && !canEditEmisor ? 'guia' : initialSubMode;
+  const [subMode, setSubMode] = useState<'guia' | 'nc' | 'emisor'>(safeInitial);
 
   useEffect(() => {
-    setSubMode(initialSubMode);
-  }, [initialSubMode]);
+    setSubMode(initialSubMode === 'emisor' && !canEditEmisor ? 'guia' : initialSubMode);
+  }, [initialSubMode, canEditEmisor]);
 
   // --- Guía de Remisión (09) State ---
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -182,7 +188,161 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
   const [emProvincia, setEmProvincia] = useState(emisor.provincia);
   const [emDepto, setEmDepto] = useState(emisor.departamento);
   const [emTel, setEmTel] = useState(emisor.telefono);
+  const [emYapeQrUrl, setEmYapeQrUrl] = useState(emisor.yapeQrUrl || '');
+  const [emYapePhone, setEmYapePhone] = useState(emisor.yapePhone || '');
+  const [emYapeHolder, setEmYapeHolder] = useState(emisor.yapeHolder || '');
+  const [emPlinQrUrl, setEmPlinQrUrl] = useState(emisor.plinQrUrl || '');
+  const [emPlinPhone, setEmPlinPhone] = useState(emisor.plinPhone || '');
+  const [emPlinHolder, setEmPlinHolder] = useState(emisor.plinHolder || '');
+  const [emLogoUrl, setEmLogoUrl] = useState(emisor.logoUrl || '');
+  const [emActividad, setEmActividad] = useState(emisor.actividadEconomica || '');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingQr, setUploadingQr] = useState<'yape' | 'plin' | null>(null);
+  const [certFile, setCertFile] = useState<File | null>(null);
+  const [certPassword, setCertPassword] = useState('');
+  const [uploadingCert, setUploadingCert] = useState(false);
+  const [updatingCertPwd, setUpdatingCertPwd] = useState(false);
+  const [deletingCert, setDeletingCert] = useState(false);
   const [savingEmisor, setSavingEmisor] = useState(false);
+
+  useEffect(() => {
+    setEmLogoUrl(emisor.logoUrl || '');
+    setEmActividad(emisor.actividadEconomica || '');
+  }, [emisor.logoUrl, emisor.actividadEconomica]);
+
+  const handleUploadLogo = async (file: File) => {
+    setUploadingLogo(true);
+    onFeedback('');
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      const res = await fetch('/api/admin/emisor/logo', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo subir el logo del emisor.');
+      setEmLogoUrl(String(data.imageUrl));
+      onFeedback(
+        'Logo del emisor cargado. Pulsa "Guardar configuración del emisor" para mostrarlo en tus PDFs y comprobantes.'
+      );
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Error al subir el logo del emisor.');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const handleUploadCert = async () => {
+    if (!certFile) {
+      onFeedback('Selecciona primero un archivo de certificado digital (.pfx o .p12).');
+      return;
+    }
+    if (!certPassword.trim()) {
+      onFeedback(
+        'Ingresa la clave del certificado digital. Es obligatoria para firmar y enviar comprobantes electrónicos.'
+      );
+      return;
+    }
+    setUploadingCert(true);
+    onFeedback('');
+    try {
+      const formData = new FormData();
+      formData.append('certificate', certFile);
+      formData.append('password', certPassword.trim());
+      const res = await fetch('/api/admin/emisor/certificado', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo subir el certificado digital.');
+      onEmisorUpdated(data as EmisorConfig);
+      setCertFile(null);
+      setCertPassword('');
+      onFeedback('Certificado digital SUNAT y su clave guardados correctamente.');
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Error al adjuntar certificado.');
+    } finally {
+      setUploadingCert(false);
+    }
+  };
+
+  const handleUpdateCertPassword = async () => {
+    if (!certPassword.trim()) {
+      onFeedback('Escribe la nueva clave del certificado digital para actualizarla.');
+      return;
+    }
+    setUpdatingCertPwd(true);
+    onFeedback('');
+    try {
+      const res = await fetch('/api/admin/emisor/certificado/password', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ password: certPassword.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo actualizar la clave del certificado.');
+      onEmisorUpdated(data as EmisorConfig);
+      setCertPassword('');
+      onFeedback('Clave del certificado digital actualizada correctamente.');
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Error al actualizar la clave.');
+    } finally {
+      setUpdatingCertPwd(false);
+    }
+  };
+
+  const handleDeleteCert = async () => {
+    setDeletingCert(true);
+    onFeedback('');
+    try {
+      const res = await fetch('/api/admin/emisor/certificado', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo eliminar el certificado.');
+      onEmisorUpdated(data as EmisorConfig);
+      onFeedback('Certificado digital SUNAT eliminado del servidor.');
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Error al eliminar certificado.');
+    } finally {
+      setDeletingCert(false);
+    }
+  };
+
+  const handleUploadQr = async (kind: 'yape' | 'plin', file: File) => {
+    setUploadingQr(kind);
+    onFeedback('');
+    try {
+      const formData = new FormData();
+      formData.append('image', file);
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo subir la imagen QR.');
+      if (kind === 'yape') {
+        setEmYapeQrUrl(String(data.imageUrl));
+      } else {
+        setEmPlinQrUrl(String(data.imageUrl));
+      }
+      onFeedback(
+        `Imagen QR de ${kind === 'yape' ? 'Yape' : 'Plin'} cargada. Pulsa "Guardar configuración del emisor" para publicarla en el checkout.`
+      );
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Error al subir imagen QR.');
+    } finally {
+      setUploadingQr(null);
+    }
+  };
 
   const handleSubmitGuia = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -296,12 +456,22 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
           provincia: emProvincia,
           departamento: emDepto,
           telefono: emTel,
+          yapeQrUrl: emYapeQrUrl,
+          yapePhone: emYapePhone,
+          yapeHolder: emYapeHolder,
+          plinQrUrl: emPlinQrUrl,
+          plinPhone: emPlinPhone,
+          plinHolder: emPlinHolder,
+          logoUrl: emLogoUrl,
+          actividadEconomica: emActividad.trim(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error al actualizar datos del emisor.');
       onEmisorUpdated(data as EmisorConfig);
-      onFeedback('Datos fiscales del emisor SUNAT actualizados.');
+      onFeedback(
+        'Configuración del emisor, logo, actividad económica y códigos QR guardados correctamente.'
+      );
     } catch (err) {
       onFeedback(err instanceof Error ? err.message : 'Error al guardar emisor.');
     } finally {
@@ -341,16 +511,18 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
             <RotateCcw className="w-3.5 h-3.5 text-rose-600" />
             <span>Nota de Crédito (07)</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setSubMode('emisor')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-              subMode === 'emisor' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-            }`}
-          >
-            <Building2 className="w-3.5 h-3.5 text-slate-700" />
-            <span>Emisor SUNAT</span>
-          </button>
+          {canEditEmisor && (
+            <button
+              type="button"
+              onClick={() => setSubMode('emisor')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                subMode === 'emisor' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5 text-slate-700" />
+              <span>Emisor SUNAT</span>
+            </button>
+          )}
         </div>
 
         <p className="text-xs text-slate-500">
@@ -1015,7 +1187,7 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
       )}
 
       {/* SUBMODE 3: Emisor SUNAT Config */}
-      {subMode === 'emisor' && (
+      {subMode === 'emisor' && canEditEmisor && (
         <form
           onSubmit={handleSaveEmisor}
           className="max-w-2xl bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
@@ -1113,6 +1285,358 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
                 onChange={(e) => setEmTel(e.target.value)}
                 className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-xl"
               />
+            </div>
+          </div>
+
+          {/* Identidad en Comprobantes PDF: Logo y Actividad Económica */}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Identidad en Comprobantes PDF (Logo y Actividad Económica)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                El logo y la descripción de tu actividad económica aparecerán automáticamente en el
+                encabezado de todas tus Boletas, Facturas, Guías de Remisión y Notas de Crédito PDF.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-start">
+              <div className="sm:col-span-5 p-4 rounded-xl border border-slate-200 bg-[#FAF9F7] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-900">Logo del Emisor</span>
+                  {emLogoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEmLogoUrl('')}
+                      className="text-[11px] font-medium text-rose-600 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Quitar logo
+                    </button>
+                  )}
+                </div>
+                {emLogoUrl ? (
+                  <div className="h-24 rounded-xl border border-slate-200 bg-white flex items-center justify-center p-2 overflow-hidden">
+                    <img
+                      src={emLogoUrl}
+                      alt="Vista previa del logo del emisor"
+                      referrerPolicy="no-referrer"
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="h-24 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center text-[11px] text-slate-400 text-center px-3">
+                    Sin logo cargado (JPG, PNG o WebP, máx. 3 MB)
+                  </div>
+                )}
+                <label className="block">
+                  <span className="block w-full text-center px-3 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl cursor-pointer transition-colors">
+                    {uploadingLogo
+                      ? 'Subiendo logo...'
+                      : emLogoUrl
+                        ? 'Cambiar logo'
+                        : 'Adjuntar logo'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={uploadingLogo}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleUploadLogo(file);
+                      e.target.value = '';
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+
+              <div className="sm:col-span-7 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="em-actividad-economica"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    Actividad económica / Descripción en comprobantes
+                  </label>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {emActividad.length}/500
+                  </span>
+                </div>
+                <textarea
+                  id="em-actividad-economica"
+                  rows={5}
+                  maxLength={500}
+                  value={emActividad}
+                  onChange={(e) => setEmActividad(e.target.value)}
+                  placeholder="Ej. Venta de medias para damas, caballeros y niños. Ventas al por mayor y menor."
+                  className="w-full px-3.5 py-2.5 text-xs leading-relaxed bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8] resize-y"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Este párrafo se imprimirá debajo de tu razón social o nombre comercial en los PDFs
+                  que generes.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Cobros QR: Yape & Plin */}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Cobros con QR (Yape y Plin)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Sube las imágenes reales de tu QR de Yape y Plin (JPG, PNG o WebP). Aparecerán
+                automáticamente cuando el cliente elija Yape o Plin en el checkout.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Yape QR Card */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-[#FAF9F7] space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-sm font-bold text-[#742284]">QR Yape</span>
+                  {emYapeQrUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEmYapeQrUrl('')}
+                      className="text-[11px] font-medium text-rose-600 hover:underline"
+                    >
+                      Quitar imagen
+                    </button>
+                  )}
+                </div>
+                {emYapeQrUrl ? (
+                  <img
+                    src={emYapeQrUrl}
+                    alt="Vista previa QR Yape"
+                    className="w-36 h-36 object-contain rounded-xl border border-slate-200 bg-white p-1.5 mx-auto"
+                  />
+                ) : (
+                  <div className="w-36 h-36 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center text-[11px] text-slate-400 text-center px-3 mx-auto">
+                    Sin imagen QR de Yape
+                  </div>
+                )}
+                <label className="block">
+                  <span className="block w-full text-center px-3 py-2 text-xs font-semibold text-[#742284] bg-white border border-[#742284]/30 hover:bg-[#742284]/5 rounded-xl cursor-pointer transition-colors">
+                    {uploadingQr === 'yape' ? 'Subiendo...' : 'Subir imagen QR Yape'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={uploadingQr !== null}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleUploadQr('yape', file);
+                      e.target.value = '';
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={emYapePhone}
+                    onChange={(e) => setEmYapePhone(e.target.value)}
+                    placeholder="Número Yape (ej. 982 410 550)"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-xl"
+                  />
+                  <input
+                    type="text"
+                    value={emYapeHolder}
+                    onChange={(e) => setEmYapeHolder(e.target.value)}
+                    placeholder={`Titular Yape (ej. ${emRazon || emComercial || 'Razón Social'})`}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              {/* Plin QR Card */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-[#FAF9F7] space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-sm font-bold text-[#00A3A1]">QR Plin</span>
+                  {emPlinQrUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEmPlinQrUrl('')}
+                      className="text-[11px] font-medium text-rose-600 hover:underline"
+                    >
+                      Quitar imagen
+                    </button>
+                  )}
+                </div>
+                {emPlinQrUrl ? (
+                  <img
+                    src={emPlinQrUrl}
+                    alt="Vista previa QR Plin"
+                    className="w-36 h-36 object-contain rounded-xl border border-slate-200 bg-white p-1.5 mx-auto"
+                  />
+                ) : (
+                  <div className="w-36 h-36 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center text-[11px] text-slate-400 text-center px-3 mx-auto">
+                    Sin imagen QR de Plin
+                  </div>
+                )}
+                <label className="block">
+                  <span className="block w-full text-center px-3 py-2 text-xs font-semibold text-[#00A3A1] bg-white border border-[#00A3A1]/30 hover:bg-[#00A3A1]/5 rounded-xl cursor-pointer transition-colors">
+                    {uploadingQr === 'plin' ? 'Subiendo...' : 'Subir imagen QR Plin'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={uploadingQr !== null}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleUploadQr('plin', file);
+                      e.target.value = '';
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={emPlinPhone}
+                    onChange={(e) => setEmPlinPhone(e.target.value)}
+                    placeholder="Número Plin (ej. 982 410 550)"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-xl"
+                  />
+                  <input
+                    type="text"
+                    value={emPlinHolder}
+                    onChange={(e) => setEmPlinHolder(e.target.value)}
+                    placeholder={`Titular Plin (ej. ${emRazon || emComercial || 'Razón Social'})`}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Certificado Digital SUNAT (.pfx / .p12) */}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#1D4ED8]" />
+                  <span>Certificado Digital SUNAT (.pfx / .p12)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Adjunta tu Certificado Digital Tributario (CDT) o certificado de entidad certificadora
+                  para firmar electrónicamente tus XML UBL 2.1. Se almacena de forma privada fuera del
+                  acceso público.
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                  emisor.hasDigitalCert
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                }`}
+              >
+                {emisor.hasDigitalCert ? 'Certificado cargado' : 'Sin certificado'}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200 bg-[#FAF9F7] space-y-3">
+              {emisor.hasDigitalCert && (
+                <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-white border border-emerald-200 rounded-xl text-xs">
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-semibold text-slate-900 truncate">
+                      Archivo actual: <span className="font-mono">{emisor.certFilename || 'certificado.pfx'}</span>
+                    </p>
+                    <p className="text-slate-500">
+                      {emisor.certUploadedAt ? `Subido: ${emisor.certUploadedAt}` : 'Guardado en servidor privado'}
+                      {emisor.hasCertPassword ? ' · Clave registrada' : ' · Sin clave registrada'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={deletingCert}
+                    onClick={handleDeleteCert}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{deletingCert ? 'Eliminando...' : 'Eliminar'}</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Archivo de certificado (.pfx o .p12)
+                  </label>
+                  <label className="flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-dashed border-slate-300 rounded-xl cursor-pointer transition-colors">
+                    <Upload className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                    <span className="truncate">
+                      {certFile ? certFile.name : 'Seleccionar .pfx / .p12 (máx. 2 MB)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".pfx,.p12,application/x-pkcs12"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        setCertFile(file);
+                        e.target.value = '';
+                      }}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Clave del certificado digital <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    type="password"
+                    value={certPassword}
+                    onChange={(e) => setCertPassword(e.target.value)}
+                    placeholder={
+                      emisor.hasDigitalCert
+                        ? 'Nueva clave (obligatoria si cambias el archivo)'
+                        : 'Obligatoria para firmar comprobantes SUNAT'
+                    }
+                    autoComplete="new-password"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={uploadingCert || !certFile || !certPassword.trim()}
+                  onClick={handleUploadCert}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 rounded-xl transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>
+                    {uploadingCert
+                      ? 'Adjuntando certificado...'
+                      : emisor.hasDigitalCert
+                        ? 'Reemplazar certificado y clave'
+                        : 'Adjuntar certificado SUNAT'}
+                  </span>
+                </button>
+
+                {emisor.hasDigitalCert && !certFile && (
+                  <button
+                    type="button"
+                    disabled={updatingCertPwd || !certPassword.trim()}
+                    onClick={handleUpdateCertPassword}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#1D4ED8] bg-white hover:bg-[#1D4ED8]/5 disabled:text-slate-400 disabled:border-slate-200 border border-[#1D4ED8]/30 rounded-xl transition-colors"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {updatingCertPwd ? 'Actualizando clave...' : 'Actualizar solo la clave'}
+                    </span>
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                La clave se sobrescribe siempre al reemplazar el archivo para evitar mezclar claves de
+                otra empresa/RUC. Nunca se muestra ni se devuelve en la API.
+              </p>
             </div>
           </div>
 

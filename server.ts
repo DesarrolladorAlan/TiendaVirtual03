@@ -8,7 +8,7 @@ import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import { WebSocket, WebSocketServer } from 'ws';
-import { storeDb } from './server/db.ts';
+import { CERTS_DIR, storeDb } from './server/db.ts';
 import { padCorrelativo } from './server/sunat.ts';
 import {
   ORDER_STATUS_META,
@@ -20,6 +20,7 @@ import {
   type SunatCompType,
   type SunatDocType,
   type SunatReceiptType,
+  type UserRole,
 } from './src/types.ts';
 
 const ROOT_DIR = import.meta.dirname || process.cwd();
@@ -40,7 +41,14 @@ try {
 }
 
 // Ephemeral in-memory admin sessions (server-authoritative Bearer tokens)
-const activeSessions = new Map<string, { expiresAt: number }>();
+interface ActiveSession {
+  expiresAt: number;
+  role: UserRole;
+  userId?: number;
+  username: string;
+  displayName: string;
+}
+const activeSessions = new Map<string, ActiveSession>();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
 function hashPassword(password: string): string {
@@ -65,26 +73,67 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function issueSessionToken(): string {
+function issueSessionToken(session: Omit<ActiveSession, 'expiresAt'>): string {
   const token = crypto.randomBytes(32).toString('hex');
-  activeSessions.set(token, { expiresAt: Date.now() + SESSION_TTL_MS });
+  activeSessions.set(token, { ...session, expiresAt: Date.now() + SESSION_TTL_MS });
   return token;
+}
+
+function getAuthenticatedSession(req: Request): ActiveSession | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice('Bearer '.length).trim();
+  const session = activeSessions.get(token);
+  if (!session || session.expiresAt < Date.now()) {
+    activeSessions.delete(token);
+    return null;
+  }
+  return session;
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Acceso restringido. Inicia sesión como administrador.' });
+    res.status(401).json({ error: 'Acceso restringido. Inicia sesión para continuar.' });
     return;
   }
-  const token = header.slice('Bearer '.length).trim();
-  const session = activeSessions.get(token);
-  if (!session || session.expiresAt < Date.now()) {
-    activeSessions.delete(token);
+  const session = getAuthenticatedSession(req);
+  if (!session) {
     res.status(401).json({ error: 'Tu sesión expiró. Vuelve a iniciar sesión.' });
     return;
   }
   next();
+}
+
+function requireSuperAdmin(req: Request, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Acceso restringido. Inicia sesión como superadmin.' });
+    return;
+  }
+  const session = getAuthenticatedSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'Tu sesión expiró. Vuelve a iniciar sesión.' });
+    return;
+  }
+  if (session.role !== 'superadmin') {
+    res.status(403).json({ error: 'Acceso exclusivo para el usuario Superadmin.' });
+    return;
+  }
+  next();
+}
+
+function removeCertFileIfOwned(storagePath: string): void {
+  if (!storagePath) return;
+  try {
+    const resolvedBase = path.resolve(CERTS_DIR);
+    const resolvedTarget = path.resolve(storagePath);
+    if (resolvedTarget.startsWith(resolvedBase + path.sep) && fs.existsSync(resolvedTarget)) {
+      fs.unlinkSync(resolvedTarget);
+    }
+  } catch (err) {
+    console.warn('Could not delete old digital certificate file:', err);
+  }
 }
 
 function isSafeImageUrl(url: string): boolean {
@@ -128,6 +177,102 @@ const upload = multer({
     }
   },
 });
+
+const ALLOWED_CERT_EXTS = new Set(['.pfx', '.p12']);
+
+const certUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, CERTS_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      if (!ALLOWED_CERT_EXTS.has(ext)) {
+        cb(new Error('Formato no permitido. Adjunta un certificado digital .pfx o .p12.'), '');
+        return;
+      }
+      const uniqueName = `cert_${crypto.randomBytes(16).toString('hex')}${ext}`;
+      cb(null, uniqueName);
+    },
+  }),
+  limits: { fileSize: 2 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (ALLOWED_CERT_EXTS.has(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Solo se permiten certificados digitales SUNAT con extensión .pfx o .p12.'));
+    }
+  },
+});
+
+const proofUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+    filename: (_req, file, cb) => {
+      const ext = ALLOWED_IMAGE_MIMES.get(file.mimetype);
+      if (!ext) {
+        cb(new Error('Formato no permitido. Sube una imagen JPG, PNG o WebP.'), '');
+        return;
+      }
+      cb(null, `proof_${crypto.randomBytes(12).toString('hex')}${ext}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_IMAGE_MIMES.has(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Solo se permiten imágenes JPG, PNG o WebP.'));
+    }
+  },
+});
+
+const logoUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+    filename: (_req, file, cb) => {
+      const ext = ALLOWED_IMAGE_MIMES.get(file.mimetype);
+      if (!ext) {
+        cb(new Error('Formato no permitido. Usa JPG, PNG o WebP.'), '');
+        return;
+      }
+      cb(null, `logo_${crypto.randomBytes(12).toString('hex')}${ext}`);
+    },
+  }),
+  limits: { fileSize: 3 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_IMAGE_MIMES.has(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Solo se permiten imágenes JPG, PNG o WebP para el logo.'));
+    }
+  },
+});
+
+function hasValidImageMagicBytes(filePath: string, mime: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+    fs.closeSync(fd);
+    if (bytesRead < 4) return false;
+    if (mime === 'image/jpeg') {
+      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (mime === 'image/png') {
+      return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    }
+    if (mime === 'image/webp') {
+      return (
+        bytesRead >= 12 &&
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 async function startServer(): Promise<void> {
   const app = express();
@@ -199,37 +344,103 @@ async function startServer(): Promise<void> {
       return;
     }
     storeDb.setSetting('admin_password_hash', hashPassword(password));
-    const token = issueSessionToken();
-    res.status(201).json({ token });
+    const token = issueSessionToken({
+      role: 'superadmin',
+      username: 'superadmin',
+      displayName: 'Superadmin',
+    });
+    res.status(201).json({
+      token,
+      role: 'superadmin',
+      username: 'superadmin',
+      displayName: 'Superadmin',
+    });
   });
 
   app.post('/api/admin/login', (req, res) => {
+    const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
     if (!password) {
-      res.status(400).json({ error: 'Ingresa tu contraseña de administrador.' });
+      res.status(400).json({ error: 'Ingresa tu contraseña de acceso.' });
       return;
     }
 
+    // Staff account login (username + password against usuarios_erp)
+    if (username.length > 0) {
+      const user = storeDb.getUsuarioAuthByUsername(username);
+      if (!user || !user.activo || !user.passwordHash) {
+        res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+        return;
+      }
+      if (!verifyPassword(password, user.passwordHash)) {
+        res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+        return;
+      }
+      const token = issueSessionToken({
+        role: user.rol,
+        userId: user.id,
+        username: user.usuario,
+        displayName: user.nombre,
+      });
+      res.json({
+        token,
+        role: user.rol,
+        username: user.usuario,
+        displayName: user.nombre,
+      });
+      return;
+    }
+
+    // Owner / Superadmin master passcode login
     const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
     if (envPasscode.length > 0) {
       if (!timingSafeStringEqual(password, envPasscode)) {
         res.status(401).json({ error: 'Contraseña incorrecta.' });
         return;
       }
-      res.json({ token: issueSessionToken() });
+      const token = issueSessionToken({
+        role: 'superadmin',
+        username: 'superadmin',
+        displayName: 'Superadmin',
+      });
+      res.json({
+        token,
+        role: 'superadmin',
+        username: 'superadmin',
+        displayName: 'Superadmin',
+      });
       return;
     }
 
     const storedHash = storeDb.getSetting('admin_password_hash');
     if (!storedHash) {
-      res.status(400).json({ error: 'Primero configura tu contraseña de administrador.' });
+      res.status(400).json({ error: 'Primero configura tu contraseña de Superadmin.' });
       return;
     }
     if (!verifyPassword(password, storedHash)) {
       res.status(401).json({ error: 'Contraseña incorrecta.' });
       return;
     }
-    res.json({ token: issueSessionToken() });
+    const token = issueSessionToken({
+      role: 'superadmin',
+      username: 'superadmin',
+      displayName: 'Superadmin',
+    });
+    res.json({
+      token,
+      role: 'superadmin',
+      username: 'superadmin',
+      displayName: 'Superadmin',
+    });
+  });
+
+  app.get('/api/admin/me', requireAdmin, (req, res) => {
+    const session = getAuthenticatedSession(req)!;
+    res.json({
+      role: session.role,
+      username: session.username,
+      displayName: session.displayName,
+    });
   });
 
   app.post('/api/admin/logout', (req, res) => {
@@ -247,7 +458,11 @@ async function startServer(): Promise<void> {
     const q = typeof req.query.q === 'string' ? req.query.q : undefined;
     const category = typeof req.query.category === 'string' ? req.query.category : undefined;
     const sort = typeof req.query.sort === 'string' ? req.query.sort : undefined;
-    res.json(storeDb.listProducts({ q, category, sort }));
+    res.json(storeDb.listProducts({ q, category, sort, includeSuspended: false }));
+  });
+
+  app.get('/api/admin/products', requireAdmin, (_req, res) => {
+    res.json(storeDb.listProducts({ includeSuspended: true }));
   });
 
   app.get('/api/products/:id', (req, res) => {
@@ -257,7 +472,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const product = storeDb.getProductById(id);
-    if (!product) {
+    if (!product || product.active === false) {
       res.status(404).json({ error: 'Producto no encontrado.' });
       return;
     }
@@ -487,6 +702,8 @@ async function startServer(): Promise<void> {
       const shippingReference = String(body.shippingReference || '').trim();
       const paymentMethod = String(body.paymentMethod || '') as PaymentMethod;
       const paymentDetails = String(body.paymentDetails || '').trim().slice(0, 140);
+      const operationNumber = String(body.operationNumber || '').trim().slice(0, 40);
+      const rawProofUrl = typeof body.paymentProofUrl === 'string' ? body.paymentProofUrl.trim() : '';
       const paymentMode = (['full', 'partial', 'cod'].includes(String(body.paymentMode))
         ? String(body.paymentMode)
         : paymentMethod === 'contra_entrega'
@@ -537,6 +754,33 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const enabledMethods = storeDb.getPaymentMethodsConfig();
+      if (!enabledMethods[paymentMethod]) {
+        res.status(400).json({
+          error: 'Esta forma de pago no está habilitada actualmente. Elige otra opción disponible.',
+        });
+        return;
+      }
+
+      let safeProofUrl = '';
+      if (rawProofUrl) {
+        if (/^\/uploads\/proof_[a-f0-9]{24}\.(jpg|png|webp)$/i.test(rawProofUrl)) {
+          safeProofUrl = rawProofUrl;
+        } else {
+          res.status(400).json({ error: 'La foto de comprobante adjuntada no es válida.' });
+          return;
+        }
+      }
+
+      if ((paymentMethod === 'yape' || paymentMethod === 'plin') && paymentMode !== 'cod') {
+        if (operationNumber.length < 4) {
+          res.status(400).json({
+            error: `Ingresa el número de operación de tu pago con ${paymentMethod === 'yape' ? 'Yape' : 'Plin'} (mínimo 4 caracteres).`,
+          });
+          return;
+        }
+      }
+
       if (items.length === 0) {
         res.status(400).json({ error: 'Tu carrito está vacío.' });
         return;
@@ -557,7 +801,13 @@ async function startServer(): Promise<void> {
         shippingUbigeo,
         shippingReference,
         paymentMethod,
-        paymentDetails: paymentDetails || 'Pago verificado',
+        paymentDetails:
+          paymentDetails ||
+          (operationNumber
+            ? `${paymentMethod === 'yape' ? 'Yape' : 'Plin'} · Op. ${operationNumber}`
+            : 'Pago verificado'),
+        operationNumber: paymentMethod === 'yape' || paymentMethod === 'plin' ? operationNumber : '',
+        paymentProofUrl: paymentMethod === 'yape' || paymentMethod === 'plin' ? safeProofUrl : '',
         paymentMode,
         upfrontAmount,
         items: items.map((it: { productId: number; variant?: string; quantity: number }) => ({
@@ -591,8 +841,67 @@ async function startServer(): Promise<void> {
   });
 
   // ---------------------------------------------------------------------------
+  // Payment Methods Toggle & Public Yape/Plin Proof Upload
+  // ---------------------------------------------------------------------------
+  app.get('/api/payment-methods', (_req, res) => {
+    res.json(storeDb.getPaymentMethodsConfig());
+  });
+
+  app.post('/api/upload/payment-proof', (req, res) => {
+    proofUpload.single('image')(req, res, (err) => {
+      if (err) {
+        res.status(400).json({ error: err.message || 'Error al subir el comprobante.' });
+        return;
+      }
+      if (!req.file) {
+        res.status(400).json({ error: 'Selecciona una foto del comprobante (JPG, PNG o WebP).' });
+        return;
+      }
+      const resolved = path.resolve(req.file.path);
+      if (
+        !resolved.startsWith(UPLOADS_DIR + path.sep) ||
+        !hasValidImageMagicBytes(resolved, req.file.mimetype)
+      ) {
+        try {
+          if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+            fs.unlinkSync(resolved);
+          }
+        } catch {
+          // Ignore cleanup errors
+        }
+        res.status(400).json({ error: 'El archivo no corresponde a una imagen JPG, PNG o WebP válida.' });
+        return;
+      }
+      res.status(201).json({ imageUrl: `/uploads/${req.file.filename}` });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // Protected Seller / Admin Routes
   // ---------------------------------------------------------------------------
+  app.get('/api/admin/payment-methods', requireAdmin, (_req, res) => {
+    res.json(storeDb.getPaymentMethodsConfig());
+  });
+
+  app.put('/api/admin/payment-methods', requireAdmin, (req, res) => {
+    try {
+      const b = req.body || {};
+      const updated = storeDb.updatePaymentMethodsConfig({
+        visa: b.visa !== undefined ? Boolean(b.visa) : undefined,
+        yape: b.yape !== undefined ? Boolean(b.yape) : undefined,
+        plin: b.plin !== undefined ? Boolean(b.plin) : undefined,
+        contra_entrega: b.contra_entrega !== undefined ? Boolean(b.contra_entrega) : undefined,
+        credito: b.credito !== undefined ? Boolean(b.credito) : undefined,
+      });
+      broadcastEvent('payment_methods:updated', updated);
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'No se pudo actualizar las formas de pago.',
+      });
+    }
+  });
+
   app.post('/api/upload', requireAdmin, (req, res) => {
     upload.single('image')(req, res, (err) => {
       if (err) {
@@ -616,7 +925,9 @@ async function startServer(): Promise<void> {
     try {
       const b = req.body || {};
       const name = String(b.name || '').trim();
-      const brand = String(b.brand || 'Mercova').trim();
+      const emisorInfo = storeDb.getEmisor();
+      const dynamicBrand = emisorInfo.nombreComercial || emisorInfo.razonSocial || 'Tienda';
+      const brand = String(b.brand || dynamicBrand).trim();
       const category = String(b.category || 'Accesorios').trim();
       const description = String(b.description || '').trim();
       const price = Number(b.price);
@@ -723,6 +1034,7 @@ async function startServer(): Promise<void> {
           ? b.variants.map((v: unknown) => String(v).trim()).filter(Boolean)
           : undefined,
         featured: b.featured !== undefined ? Boolean(b.featured) : undefined,
+        active: b.active !== undefined ? Boolean(b.active) : undefined,
         unitCode:
           b.unitCode !== undefined && ['NIU', 'DEC', 'DZN', 'CEN', 'BX'].includes(String(b.unitCode))
             ? (String(b.unitCode) as ProductUnitCode)
@@ -742,6 +1054,28 @@ async function startServer(): Promise<void> {
       const message = err instanceof Error ? err.message : 'No se pudo actualizar el producto.';
       res.status(400).json({ error: message });
     }
+  });
+
+  app.patch('/api/admin/products/:id/toggle-active', requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido.' });
+      return;
+    }
+    const existing = storeDb.getProductById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Producto no encontrado.' });
+      return;
+    }
+    const nextActive =
+      req.body?.active !== undefined ? Boolean(req.body.active) : existing.active === false;
+    const updated = storeDb.updateProduct(id, { active: nextActive });
+    if (!updated) {
+      res.status(404).json({ error: 'Producto no encontrado.' });
+      return;
+    }
+    broadcastEvent('product:updated', updated);
+    res.json(updated);
   });
 
   app.delete('/api/products/:id', requireAdmin, (req, res) => {
@@ -776,7 +1110,9 @@ async function startServer(): Promise<void> {
     const description = String(
       req.body?.description || `Actualización en vivo: ${meta.label}.`
     ).trim();
-    const courier = String(req.body?.courier || 'Mercova Express GPS').trim();
+    const emisorInfo = storeDb.getEmisor();
+    const dynamicCourier = `${emisorInfo.nombreComercial || emisorInfo.razonSocial || 'Tienda'} Express GPS`;
+    const courier = String(req.body?.courier || dynamicCourier).trim();
 
     const updated = storeDb.updateOrderStatus(id, {
       status,
@@ -808,20 +1144,215 @@ async function startServer(): Promise<void> {
     res.json(storeDb.getStats());
   });
 
+  app.get('/api/admin/analytics', requireAdmin, (_req, res) => {
+    try {
+      res.json(storeDb.getBusinessAnalytics());
+    } catch (err) {
+      console.error('Error computing analytics:', err);
+      res.status(500).json({ error: 'No se pudieron calcular los indicadores de negocio.' });
+    }
+  });
+
   // ---------------------------------------------------------------------------
   // SUNAT Electronic Billing Routes (Proforma -> Factura/Boleta, GRE 09, NC 07)
   // ---------------------------------------------------------------------------
-  app.get('/api/admin/emisor', requireAdmin, (_req, res) => {
+  app.get('/api/admin/emisor', requireSuperAdmin, (_req, res) => {
     res.json(storeDb.getEmisor());
   });
 
-  app.put('/api/admin/emisor', requireAdmin, (req, res) => {
+  app.post('/api/admin/emisor/logo', requireSuperAdmin, (req, res) => {
+    logoUpload.single('image')(req, res, (err) => {
+      if (err) {
+        res.status(400).json({ error: err.message || 'No se pudo subir el logo del emisor.' });
+        return;
+      }
+      if (!req.file) {
+        res.status(400).json({ error: 'Selecciona una imagen de logo (JPG, PNG o WebP).' });
+        return;
+      }
+      const resolved = path.resolve(req.file.path);
+      if (!resolved.startsWith(UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Ruta de archivo inválida.' });
+        return;
+      }
+      if (!hasValidImageMagicBytes(resolved, req.file.mimetype)) {
+        try {
+          fs.unlinkSync(resolved);
+        } catch {
+          // ignore cleanup failure
+        }
+        res.status(400).json({ error: 'El archivo no corresponde a una imagen JPG, PNG o WebP válida.' });
+        return;
+      }
+      res.status(201).json({ imageUrl: `/uploads/${req.file.filename}` });
+    });
+  });
+
+  app.put('/api/admin/emisor', requireSuperAdmin, (req, res) => {
     try {
-      const updated = storeDb.updateEmisor(req.body || {});
+      const b = req.body || {};
+      if (b.yapeQrUrl && !isSafeImageUrl(String(b.yapeQrUrl))) {
+        res.status(400).json({ error: 'URL de imagen QR de Yape inválida.' });
+        return;
+      }
+      if (b.plinQrUrl && !isSafeImageUrl(String(b.plinQrUrl))) {
+        res.status(400).json({ error: 'URL de imagen QR de Plin inválida.' });
+        return;
+      }
+      if (b.logoUrl && !isSafeImageUrl(String(b.logoUrl))) {
+        res.status(400).json({ error: 'URL de logo del emisor inválida.' });
+        return;
+      }
+      const updated = storeDb.updateEmisor({
+        ...b,
+        actividadEconomica:
+          typeof b.actividadEconomica === 'string'
+            ? b.actividadEconomica.trim().slice(0, 500)
+            : undefined,
+      });
+      broadcastEvent('emisor:updated', updated);
       res.json(updated);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Datos de emisor inválidos.' });
     }
+  });
+
+  app.post(
+    '/api/admin/emisor/certificado',
+    requireSuperAdmin,
+    (req, res, next) => {
+      certUpload.single('certificate')(req, res, (err) => {
+        if (err) {
+          res.status(400).json({
+            error: err instanceof Error ? err.message : 'Archivo de certificado inválido.',
+          });
+          return;
+        }
+        next();
+      });
+    },
+    (req, res) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'Selecciona un archivo de certificado digital (.pfx o .p12).' });
+        return;
+      }
+      const previous = storeDb.getDigitalCertStorage();
+      const safeOriginal = path.basename(req.file.originalname || 'certificado.pfx').replace(/[^\w.\- ()]/g, '_').slice(0, 120);
+      const certPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+      if (!certPassword) {
+        removeCertFileIfOwned(req.file.path);
+        res.status(400).json({
+          error: 'La clave del certificado digital es obligatoria para firmar y enviar comprobantes electrónicos.',
+        });
+        return;
+      }
+      try {
+        try {
+          fs.chmodSync(req.file.path, 0o600);
+        } catch {
+          // Ignore chmod restrictions on filesystems that don't support POSIX modes
+        }
+        const updated = storeDb.setDigitalCert({
+          filename: safeOriginal,
+          storagePath: req.file.path,
+          password: certPassword,
+        });
+        if (previous.storagePath && previous.storagePath !== req.file.path) {
+          removeCertFileIfOwned(previous.storagePath);
+        }
+        broadcastEvent('emisor:updated', updated);
+        res.json(updated);
+      } catch (err) {
+        removeCertFileIfOwned(req.file.path);
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'No se pudo guardar el certificado digital.',
+        });
+      }
+    }
+  );
+
+  app.put('/api/admin/emisor/certificado/password', requireSuperAdmin, (req, res) => {
+    const certPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (!certPassword) {
+      res.status(400).json({
+        error: 'Ingresa la clave del certificado digital para actualizarla.',
+      });
+      return;
+    }
+    try {
+      const updated = storeDb.updateDigitalCertPassword(certPassword);
+      broadcastEvent('emisor:updated', updated);
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'No se pudo actualizar la clave del certificado.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/emisor/certificado', requireSuperAdmin, (_req, res) => {
+    const previous = storeDb.getDigitalCertStorage();
+    removeCertFileIfOwned(previous.storagePath);
+    const updated = storeDb.clearDigitalCert();
+    broadcastEvent('emisor:updated', updated);
+    res.json(updated);
+  });
+
+  // Libro de Reclamaciones Virtual (D.S. N.° 011-2011-PCM / Ley N.° 29571)
+  app.post('/api/reclamaciones', (req, res) => {
+    try {
+      const b = req.body || {};
+      const tipoDoc = (['1', '6', '4'].includes(String(b.tipoDoc))
+        ? String(b.tipoDoc)
+        : '1') as SunatDocType;
+      const bienTipo = b.bienTipo === 'SERVICIO' ? 'SERVICIO' : 'PRODUCTO';
+      const tipo = b.tipo === 'QUEJA' ? 'QUEJA' : 'RECLAMO';
+      const rec = storeDb.createReclamacion({
+        tipoDoc,
+        nroDoc: String(b.nroDoc || ''),
+        nombreCompleto: String(b.nombreCompleto || ''),
+        domicilio: String(b.domicilio || ''),
+        telefono: String(b.telefono || ''),
+        email: String(b.email || ''),
+        esMenor: Boolean(b.esMenor),
+        apoderado: String(b.apoderado || ''),
+        bienTipo,
+        montoReclamado: Number(b.montoReclamado || 0),
+        nroPedido: String(b.nroPedido || ''),
+        descripcionBien: String(b.descripcionBien || ''),
+        tipo,
+        detalle: String(b.detalle || ''),
+        pedidoConsumidor: String(b.pedidoConsumidor || ''),
+      });
+      res.status(201).json(rec);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'No se pudo registrar la hoja de reclamación.',
+      });
+    }
+  });
+
+  app.get('/api/admin/reclamaciones', requireAdmin, (_req, res) => {
+    res.json(storeDb.listReclamaciones());
+  });
+
+  app.patch('/api/admin/reclamaciones/:id', requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido.' });
+      return;
+    }
+    const rawEstado = String(req.body?.estado || 'PENDIENTE');
+    const estado = ['PENDIENTE', 'EN_ATENCION', 'ATENDIDO'].includes(rawEstado)
+      ? (rawEstado as 'PENDIENTE' | 'EN_ATENCION' | 'ATENDIDO')
+      : 'PENDIENTE';
+    const respuesta = String(req.body?.respuestaProveedor || '');
+    const updated = storeDb.updateReclamacionEstado(id, estado, respuesta);
+    if (!updated) {
+      res.status(404).json({ error: 'Hoja de reclamación no encontrada.' });
+      return;
+    }
+    res.json(updated);
   });
 
   app.get('/api/admin/series', requireAdmin, (req, res) => {
@@ -1278,14 +1809,31 @@ async function startServer(): Promise<void> {
 
   app.post('/api/admin/usuarios', requireAdmin, (req, res) => {
     try {
+      const session = getAuthenticatedSession(req)!;
       const b = req.body || {};
+      const requestedRol = String(b.rol || 'vendedor');
+      const rol: UserRole =
+        requestedRol === 'superadmin' || requestedRol === 'admin' || requestedRol === 'vendedor'
+          ? requestedRol
+          : 'vendedor';
+      if (rol === 'superadmin' && session.role !== 'superadmin') {
+        res.status(403).json({ error: 'Solo el Superadmin puede crear usuarios Superadmin.' });
+        return;
+      }
+      const rawPassword = typeof b.password === 'string' ? b.password.trim() : '';
+      if (rawPassword.length > 0 && rawPassword.length < 6) {
+        res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+        return;
+      }
+      const passwordHash = rawPassword.length > 0 ? hashPassword(rawPassword) : '';
       res.status(201).json(
         storeDb.createUsuarioErp({
           nombre: String(b.nombre || ''),
           usuario: String(b.usuario || ''),
           email: String(b.email || ''),
-          rol: b.rol === 'admin' ? 'admin' : 'vendedor',
+          rol,
           localId: Number(b.localId || 1),
+          passwordHash,
         })
       );
     } catch (err) {
@@ -1294,10 +1842,37 @@ async function startServer(): Promise<void> {
   });
 
   app.patch('/api/admin/usuarios/:id', requireAdmin, (req, res) => {
-    res.json(storeDb.toggleUsuarioErp(Number(req.params.id), Boolean(req.body?.activo)));
+    const session = getAuthenticatedSession(req)!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido.' });
+      return;
+    }
+    const target = storeDb.getUsuarioErpById(id);
+    if (!target) {
+      res.status(404).json({ error: 'Usuario no encontrado.' });
+      return;
+    }
+    if (target.rol === 'superadmin' && session.role !== 'superadmin') {
+      res.status(403).json({ error: 'Solo el Superadmin puede modificar una cuenta Superadmin.' });
+      return;
+    }
+    if (typeof req.body?.password === 'string' && req.body.password.trim().length > 0) {
+      const nextPass = req.body.password.trim();
+      if (nextPass.length < 6) {
+        res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+        return;
+      }
+      storeDb.updateUsuarioPassword(id, hashPassword(nextPass));
+    }
+    if (req.body?.activo !== undefined) {
+      res.json(storeDb.toggleUsuarioErp(id, Boolean(req.body.activo)));
+      return;
+    }
+    res.json(storeDb.getUsuarioErpById(id));
   });
 
-  app.get('/api/admin/export-sql', requireAdmin, (_req, res) => {
+  app.get('/api/admin/export-sql', requireSuperAdmin, (_req, res) => {
     const sqlDump = storeDb.generateHostingerSqlDump();
     res.setHeader('Content-Type', 'application/sql; charset=utf-8');
     res.setHeader(
@@ -1334,7 +1909,7 @@ async function startServer(): Promise<void> {
     },
   };
 
-  app.get('/api/admin/hostinger-bridge/:file', requireAdmin, (req, res) => {
+  app.get('/api/admin/hostinger-bridge/:file', requireSuperAdmin, (req, res) => {
     const requested = String(req.params.file || '');
     const entry = Object.prototype.hasOwnProperty.call(BRIDGE_ALLOWLIST, requested)
       ? BRIDGE_ALLOWLIST[requested]
@@ -1453,7 +2028,7 @@ async function startServer(): Promise<void> {
     }
   };
 
-  app.get('/api/admin/hostinger-package.zip', requireAdmin, (_req, res) => {
+  app.get('/api/admin/hostinger-package.zip', requireSuperAdmin, (_req, res) => {
     const buildDir = path.resolve(ROOT_DIR, 'dist');
     if (!fs.existsSync(path.join(buildDir, 'index.html'))) {
       res.status(400).json({

@@ -43,6 +43,7 @@ interface StorefrontViewProps {
   pushEnabled: boolean;
   onOpenNotifications: () => void;
   onEnablePush: () => void;
+  brandName?: string;
 }
 
 export const StorefrontView: React.FC<StorefrontViewProps> = ({
@@ -62,6 +63,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
   pushEnabled,
   onOpenNotifications,
   onEnablePush,
+  brandName = '',
 }) => {
   const [quickTrackInput, setQuickTrackInput] = useState('');
 
@@ -147,7 +149,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
           <div className="lg:col-span-7 relative rounded-2xl overflow-hidden bg-[#ECEAE4] min-h-[300px] lg:min-h-[440px]">
             <SafeImage
               src="/src/assets/images/hero_modern_commerce_1797557708516.jpg"
-              alt="Selección destacada de tecnología y diseño Mercova"
+              alt={`Selección destacada de ${brandName || 'la tienda'}`}
               className="w-full h-full lg:h-full"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent flex flex-col justify-end p-7 sm:p-9">

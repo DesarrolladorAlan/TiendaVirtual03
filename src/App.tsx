@@ -1,19 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ShoppingBag } from 'lucide-react';
+import { BookOpen, ShoppingBag } from 'lucide-react';
 import { CartDrawer } from './components/CartDrawer';
 import { CheckoutModal } from './components/CheckoutModal';
+import { LegalModal } from './components/LegalModal';
 import { NotificationCenter } from './components/NotificationCenter';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { SellerPanelView } from './components/SellerPanelView';
 import { StorefrontView } from './components/StorefrontView';
 import { TrackingView } from './components/TrackingView';
-import type {
-  CartItem,
-  Order,
-  OrderStatus,
-  PaymentMethod,
-  Product,
-  PushNotificationItem,
+import {
+  ALL_PAYMENT_METHODS,
+  DEFAULT_PAYMENT_METHODS,
+  type CartItem,
+  type EmisorConfig,
+  type LegalSectionId,
+  type Order,
+  type OrderStatus,
+  type PaymentMethod,
+  type PaymentMethodConfig,
+  type Product,
+  type PushNotificationItem,
 } from './types';
 
 type AppPage = 'store' | 'tracking' | 'seller';
@@ -42,6 +48,11 @@ export function App() {
 
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [recentOrders, setRecentOrders] = useState<RecentOrderSummary[]>([]);
+  const [emisor, setEmisor] = useState<EmisorConfig | null>(null);
+  const [paymentMethodsConfig, setPaymentMethodsConfig] = useState<PaymentMethodConfig>({
+    ...DEFAULT_PAYMENT_METHODS,
+  });
+  const [legalSection, setLegalSection] = useState<LegalSectionId | null>(null);
 
   // Admin token strictly held in React memory (never localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -93,9 +104,51 @@ export function App() {
     return () => clearTimeout(timer);
   }, [fetchProducts]);
 
+  const fetchEmisor = useCallback(async () => {
+    try {
+      const res = await fetch('/api/emisor');
+      if (res.ok) {
+        setEmisor((await res.json()) as EmisorConfig);
+      }
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
+  const fetchPaymentMethods = useCallback(async () => {
+    try {
+      const res = await fetch('/api/payment-methods');
+      if (res.ok) {
+        const cfg = (await res.json()) as PaymentMethodConfig;
+        setPaymentMethodsConfig(cfg);
+      }
+    } catch {
+      // Keep current config on transient errors
+    }
+  }, []);
+
   useEffect(() => {
     fetchRecentOrders();
-  }, [fetchRecentOrders]);
+    fetchEmisor();
+    fetchPaymentMethods();
+  }, [fetchRecentOrders, fetchEmisor, fetchPaymentMethods]);
+
+  const brandName = (emisor?.nombreComercial || emisor?.razonSocial || '').trim();
+
+  useEffect(() => {
+    if (brandName) {
+      document.title = `${brandName} — Tienda Virtual`;
+    } else {
+      document.title = 'Tienda Virtual y Panel de Gestión';
+    }
+  }, [brandName]);
+
+  useEffect(() => {
+    if (!paymentMethodsConfig[preferredPaymentMethod]) {
+      const firstEnabled = ALL_PAYMENT_METHODS.find((m) => paymentMethodsConfig[m]);
+      if (firstEnabled) setPreferredPaymentMethod(firstEnabled);
+    }
+  }, [paymentMethodsConfig, preferredPaymentMethod]);
 
   const pushIncomingNotification = useCallback((notif: Omit<PushNotificationItem, 'read'>) => {
     const item: PushNotificationItem = { ...notif, read: false };
@@ -166,6 +219,12 @@ export function App() {
             ) {
               setActiveOrder(updatedOrder);
             }
+          }
+          if (msg.event === 'emisor:updated' && msg.payload) {
+            setEmisor(msg.payload as EmisorConfig);
+          }
+          if (msg.event === 'payment_methods:updated' && msg.payload) {
+            setPaymentMethodsConfig(msg.payload as PaymentMethodConfig);
           }
           if (msg.notification) {
             pushIncomingNotification(msg.notification);
@@ -366,9 +425,9 @@ export function App() {
               setPage('store');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 max-w-[200px] sm:max-w-[280px] truncate"
           >
-            Mercova
+            {brandName || 'Tienda Online'}
           </button>
 
           {/* Zone 2: 4 Clean Single-Line Navigation Links */}
@@ -465,6 +524,7 @@ export function App() {
             pushEnabled={pushEnabled}
             onOpenNotifications={() => setNotifDrawerOpen(true)}
             onEnablePush={handleEnablePush}
+            brandName={brandName}
           />
         )}
 
@@ -490,34 +550,101 @@ export function App() {
             products={products}
             onProductsChanged={fetchProducts}
             onOpenTracking={openTrackingForCode}
+            onEmisorChanged={setEmisor}
           />
         )}
       </main>
 
-      {/* Quiet Structured Footer */}
+      {/* Quiet Structured Footer with Mandatory Legal Sections (Perú / Indecopi) */}
       <footer className="border-t border-slate-200/80 bg-white mt-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500">
-          <div>
-            <span className="font-display font-semibold text-slate-900 text-sm">Mercova</span>
-            <span className="mx-2 text-slate-300">·</span>
-            <span>Comercio electrónico con pagos Visa, Yape, Plin y seguimiento en tiempo real</span>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-9 space-y-6 text-xs text-slate-500">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+            <div className="md:col-span-4 space-y-1.5">
+              <p className="font-display font-semibold text-slate-900 text-base">
+                {brandName || 'Tienda Online'}
+              </p>
+              <p className="text-slate-600">
+                {emisor?.razonSocial || 'Configura la razón social del emisor'}
+                {emisor?.ruc ? (
+                  <>
+                    {' · RUC '}
+                    <span className="font-mono">{emisor.ruc}</span>
+                  </>
+                ) : null}
+              </p>
+              {emisor?.direccion && <p className="text-slate-500">{emisor.direccion}</p>}
+              {emisor?.telefono && (
+                <p className="text-slate-500">Atención: {emisor.telefono}</p>
+              )}
+            </div>
+
+            <div className="md:col-span-5 space-y-2">
+              <p className="font-semibold text-slate-900">Información legal</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-y-1.5 gap-x-4">
+                <button
+                  type="button"
+                  onClick={() => setLegalSection('terminos')}
+                  className="text-left hover:text-slate-900 transition-colors"
+                >
+                  Términos y condiciones
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLegalSection('envios_devoluciones')}
+                  className="text-left hover:text-slate-900 transition-colors"
+                >
+                  Políticas de envío y devolución
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLegalSection('privacidad')}
+                  className="text-left hover:text-slate-900 transition-colors"
+                >
+                  Política de privacidad
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPage('tracking')}
+                  className="text-left hover:text-slate-900 transition-colors"
+                >
+                  Rastrear pedido
+                </button>
+              </div>
+            </div>
+
+            <div className="md:col-span-3 flex md:justify-end">
+              <button
+                type="button"
+                onClick={() => setLegalSection('reclamaciones')}
+                className="inline-flex items-center gap-2.5 px-4 py-3 rounded-xl border border-slate-300 bg-[#FAF9F7] hover:border-[#1D4ED8] hover:bg-[#1D4ED8]/5 transition-colors text-left"
+              >
+                <BookOpen className="w-5 h-5 text-[#1D4ED8] shrink-0" />
+                <div>
+                  <span className="block font-display text-xs font-bold text-slate-900">
+                    Libro de Reclamaciones
+                  </span>
+                  <span className="block text-[10px] text-slate-500">
+                    Virtual · Ley N.º 29571
+                  </span>
+                </div>
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              onClick={() => setPage('tracking')}
-              className="hover:text-slate-900 transition-colors"
-            >
-              Rastrear pedido
-            </button>
-            <button
-              type="button"
-              onClick={() => setPage('seller')}
-              className="hover:text-slate-900 transition-colors"
-            >
-              Panel de control y SQL Hostinger
-            </button>
-            <span>© 2026 Mercova</span>
+
+          <div className="pt-5 border-t border-slate-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <span>
+              Pagos Visa, Mastercard, Yape, Plin y efectivo · Comprobantes electrónicos SUNAT
+            </span>
+            <div className="flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() => setPage('seller')}
+                className="hover:text-slate-900 transition-colors"
+              >
+                Panel de control
+              </button>
+              <span>© 2026 {brandName || 'Tienda Online'}</span>
+            </div>
           </div>
         </div>
       </footer>
@@ -535,6 +662,7 @@ export function App() {
       <CartDrawer
         open={cartOpen}
         items={cart}
+        enabledMethods={paymentMethodsConfig}
         selectedPaymentMethod={preferredPaymentMethod}
         onSelectPaymentMethod={setPreferredPaymentMethod}
         onClose={() => setCartOpen(false)}
@@ -550,8 +678,21 @@ export function App() {
         <CheckoutModal
           items={cart}
           initialPaymentMethod={preferredPaymentMethod}
+          enabledMethods={paymentMethodsConfig}
+          emisor={emisor}
+          onOpenLegal={(sec) => {
+            setLegalSection(sec);
+          }}
           onClose={() => setCheckoutOpen(false)}
           onOrderCreated={handleOrderCreated}
+        />
+      )}
+
+      {legalSection && (
+        <LegalModal
+          initialSection={legalSection}
+          emisor={emisor}
+          onClose={() => setLegalSection(null)}
         />
       )}
 

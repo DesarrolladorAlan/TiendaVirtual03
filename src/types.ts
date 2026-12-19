@@ -7,6 +7,24 @@ export type OrderStatus =
 
 export type PaymentMethod = 'visa' | 'credito' | 'yape' | 'plin' | 'contra_entrega';
 
+export type PaymentMethodConfig = Record<PaymentMethod, boolean>;
+
+export const ALL_PAYMENT_METHODS: PaymentMethod[] = [
+  'visa',
+  'yape',
+  'plin',
+  'contra_entrega',
+  'credito',
+];
+
+export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig = {
+  visa: true,
+  yape: true,
+  plin: true,
+  contra_entrega: true,
+  credito: true,
+};
+
 export type PaymentMode = 'full' | 'partial' | 'cod';
 
 export type SunatDocType = '1' | '6' | '4'; // 1=DNI, 6=RUC, 4=Carnet Extranjeria
@@ -57,6 +75,52 @@ export interface EmisorConfig {
   ubigeo: string;
   telefono: string;
   hasApiToken?: boolean;
+  hasDigitalCert?: boolean;
+  certFilename?: string;
+  certUploadedAt?: string | null;
+  hasCertPassword?: boolean;
+  yapeQrUrl?: string;
+  yapePhone?: string;
+  yapeHolder?: string;
+  plinQrUrl?: string;
+  plinPhone?: string;
+  plinHolder?: string;
+  logoUrl?: string;
+  actividadEconomica?: string;
+}
+
+export type LegalSectionId =
+  | 'terminos'
+  | 'envios_devoluciones'
+  | 'privacidad'
+  | 'reclamaciones';
+
+export type ReclamacionTipo = 'RECLAMO' | 'QUEJA';
+export type ReclamacionBien = 'PRODUCTO' | 'SERVICIO';
+export type ReclamacionEstado = 'PENDIENTE' | 'EN_ATENCION' | 'ATENDIDO';
+
+export interface Reclamacion {
+  id: number;
+  codigo: string;
+  tipoDoc: SunatDocType;
+  nroDoc: string;
+  nombreCompleto: string;
+  domicilio: string;
+  telefono: string;
+  email: string;
+  esMenor: boolean;
+  apoderado: string;
+  bienTipo: ReclamacionBien;
+  montoReclamado: number;
+  nroPedido: string;
+  descripcionBien: string;
+  tipo: ReclamacionTipo;
+  detalle: string;
+  pedidoConsumidor: string;
+  estado: ReclamacionEstado;
+  respuestaProveedor: string;
+  fechaRespuesta: string | null;
+  createdAt: string;
 }
 
 export interface SunatSeries {
@@ -92,6 +156,7 @@ export interface Product {
   specs: string[];
   variants: string[];
   featured: boolean;
+  active?: boolean;
   unitCode?: ProductUnitCode;
   unitsPerPack?: number;
   createdAt: string;
@@ -147,6 +212,8 @@ export interface Order {
   shippingReference: string;
   paymentMethod: PaymentMethod;
   paymentDetails: string;
+  operationNumber?: string;
+  paymentProofUrl?: string;
   formasPago?: SplitPaymentEntry[];
   subtotal: number;
   opGravadas: number;
@@ -280,6 +347,63 @@ export interface StoreStats {
   emittedInvoices: number;
   dbEngine: string;
   hostingerCompatible: string;
+}
+
+export interface BusinessAnalytics {
+  generatedAt: string;
+  sales: {
+    totalRevenue: number;
+    revenueToday: number;
+    revenueLast7Days: number;
+    revenueLast30Days: number;
+    totalOrders: number;
+    activeShipments: number;
+    deliveredOrders: number;
+    averageTicket: number;
+    pendingProformas: number;
+    emittedInvoices: number;
+    unverifiedPayments: number;
+    activeCreditsBalance: number;
+    activeCreditsCount: number;
+    notasCreditoCount: number;
+    notasCreditoTotal: number;
+    purchasesLast30Days: number;
+    purchasesCount30Days: number;
+  };
+  inventory: {
+    totalProducts: number;
+    activeProducts: number;
+    suspendedProducts: number;
+    totalStockUnits: number;
+    inventoryValue: number;
+    outOfStockCount: number;
+    lowStockCount: number;
+    healthyStockCount: number;
+  };
+  dailySales: Array<{ date: string; label: string; revenue: number; orders: number }>;
+  salesByPaymentMethod: Array<{ method: string; revenue: number; count: number }>;
+  salesByReceiptType: Array<{ tipocomp: string; revenue: number; count: number }>;
+  ordersByStatus: Array<{ status: string; count: number }>;
+  topProducts: Array<{
+    productId: number;
+    name: string;
+    sku: string;
+    category: string;
+    unitsSold: number;
+    revenue: number;
+    currentStock: number;
+  }>;
+  stockByCategory: Array<{ category: string; products: number; units: number; value: number }>;
+  stockByLocal: Array<{ localId: number; nombre: string; tipo: string; units: number }>;
+  lowStockProducts: Array<{
+    id: number;
+    sku: string;
+    name: string;
+    category: string;
+    stock: number;
+    price: number;
+    active: boolean;
+  }>;
 }
 
 export interface PushNotificationItem {
@@ -468,12 +592,14 @@ export interface TrasladoErp {
   createdAt: string;
 }
 
+export type UserRole = 'superadmin' | 'admin' | 'vendedor';
+
 export interface UsuarioErp {
   id: number;
   nombre: string;
   usuario: string;
   email: string;
-  rol: 'admin' | 'vendedor';
+  rol: UserRole;
   localId: number;
   localNombre: string;
   activo: boolean;
@@ -489,7 +615,7 @@ export const ORDER_STATUS_META: Record<
     shortLabel: 'Confirmado',
     progress: 15,
     defaultTitle: 'Pago verificado y pedido registrado',
-    defaultLocation: 'Centro Comercial Mercova — Lima',
+    defaultLocation: 'Sede Principal — Lima',
   },
   preparando: {
     label: 'Preparando paquete',
