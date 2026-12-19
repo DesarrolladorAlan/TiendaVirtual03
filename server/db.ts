@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type {
   ClienteErp,
@@ -45,14 +46,34 @@ import {
   type SunatVentaDetalleXmlItem,
 } from './sunat.ts';
 
-const DATA_DIR = path.resolve(import.meta.dirname || process.cwd(), '..', 'data');
-if (!fs.existsSync(DATA_DIR)) {
+const MODULE_DIR = import.meta.dirname || process.cwd();
+const PROJECT_ROOT =
+  path.basename(MODULE_DIR) === 'server' ? path.resolve(MODULE_DIR, '..') : MODULE_DIR;
+
+let DATA_DIR = path.resolve(PROJECT_ROOT, 'data');
+try {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  fs.accessSync(DATA_DIR, fs.constants.W_OK);
+} catch (err) {
+  console.warn('Primary data directory not writable, falling back to temp dir:', err);
+  DATA_DIR = path.join(os.tmpdir(), 'mercova-data');
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
 const DB_PATH = path.join(DATA_DIR, 'mercova.db');
 const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
+try {
+  db.pragma('journal_mode = WAL');
+} catch (err) {
+  console.warn('SQLite WAL mode unavailable, falling back to DELETE journal mode:', err);
+  try {
+    db.pragma('journal_mode = DELETE');
+  } catch {
+    // Keep default journal mode if pragma is restricted
+  }
+}
 db.pragma('foreign_keys = ON');
 
 // Initialize relational schema aligned with Hostinger MySQL u619026678_db_k7m2x9

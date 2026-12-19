@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import http from 'http';
 import multer from 'multer';
+import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -26,8 +27,15 @@ dotenv.config({ path: path.resolve(ROOT_DIR, '.env') });
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
-const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
-if (!fs.existsSync(UPLOADS_DIR)) {
+let UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
+try {
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+  fs.accessSync(UPLOADS_DIR, fs.constants.W_OK);
+} catch (err) {
+  console.warn('Primary uploads directory not writable, falling back to temp dir:', err);
+  UPLOADS_DIR = path.join(os.tmpdir(), 'mercova-uploads');
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
@@ -1503,10 +1511,17 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/favicon.ico', (_req, res) => {
-    const svgPath = path.resolve(ROOT_DIR, 'public', 'favicon.svg');
-    if (fs.existsSync(svgPath)) {
-      res.type('image/svg+xml').sendFile(svgPath);
-      return;
+    const candidates: Array<{ file: string; type: string }> = [
+      { file: path.resolve(ROOT_DIR, 'dist', 'favicon.ico'), type: 'image/x-icon' },
+      { file: path.resolve(ROOT_DIR, 'public', 'favicon.ico'), type: 'image/x-icon' },
+      { file: path.resolve(ROOT_DIR, 'dist', 'favicon.svg'), type: 'image/svg+xml' },
+      { file: path.resolve(ROOT_DIR, 'public', 'favicon.svg'), type: 'image/svg+xml' },
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate.file)) {
+        res.type(candidate.type).sendFile(candidate.file);
+        return;
+      }
     }
     res.status(204).end();
   });
@@ -1532,7 +1547,11 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -1541,6 +1560,14 @@ async function startServer(): Promise<void> {
     console.log(`Mercova server listening on http://0.0.0.0:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception:', err);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start Mercova server:', err);
