@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { openSqliteDatabase } from './sqliteAdapter.ts';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -63,7 +63,7 @@ try {
 }
 
 const DB_PATH = path.join(DATA_DIR, 'mercova.db');
-const db = new Database(DB_PATH);
+const db = openSqliteDatabase(DB_PATH);
 try {
   db.pragma('journal_mode = WAL');
 } catch (err) {
