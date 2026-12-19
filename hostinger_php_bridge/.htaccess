@@ -1,5 +1,8 @@
+DirectoryIndex index.html index.php
+
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  RewriteBase /
 
   # Asegura que el header Authorization llegue a PHP (Hostinger Apache / LiteSpeed)
   RewriteCond %{HTTP:Authorization} .
@@ -7,6 +10,9 @@
 
   # Enruta todas las llamadas /api/* hacia api.php
   RewriteRule ^api(/.*)?$ api.php [QSA,L]
+
+  # Sirve la página principal directamente si existe index.html
+  RewriteRule ^$ index.html [L]
 
   # Sirve archivos estáticos reales (JS, CSS, imágenes, uploads) directamente
   RewriteCond %{REQUEST_FILENAME} -f [OR]
@@ -16,3 +22,14 @@
   # Fallback SPA para React
   RewriteRule ^ index.html [L]
 </IfModule>
+
+# Evita descarga directa de archivos de configuración o respaldos SQL
+<FilesMatch "^(config_tienda\.php|.*\.(sql|env|pfx|p12))$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>

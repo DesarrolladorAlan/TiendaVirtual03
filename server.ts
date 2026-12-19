@@ -2000,8 +2000,8 @@ async function startServer(): Promise<void> {
 
       const centralHeader = Buffer.alloc(46);
       centralHeader.writeUInt32LE(0x02014b50, 0); // Central directory signature
-      centralHeader.writeUInt16LE(20, 4);
-      centralHeader.writeUInt16LE(20, 6);
+      centralHeader.writeUInt16LE((3 << 8) | 20, 4); // Version made by: Unix (3) + ZIP 2.0
+      centralHeader.writeUInt16LE(20, 6); // Version needed
       centralHeader.writeUInt16LE(0x0800, 8);
       centralHeader.writeUInt16LE(8, 10);
       centralHeader.writeUInt16LE(0, 12);
@@ -2014,7 +2014,7 @@ async function startServer(): Promise<void> {
       centralHeader.writeUInt16LE(0, 32);
       centralHeader.writeUInt16LE(0, 34);
       centralHeader.writeUInt16LE(0, 36);
-      centralHeader.writeUInt32LE(0, 38);
+      centralHeader.writeUInt32LE((0o100644 << 16) >>> 0, 38); // Regular file rw-r--r-- (0644)
       centralHeader.writeUInt32LE(offset, 42);
 
       centralParts.push(centralHeader, nameBuf);
@@ -2076,20 +2076,24 @@ async function startServer(): Promise<void> {
     }
 
     const guide = [
-      'INSTRUCCIONES PARA HOSTINGER (SUBIDA POR ZIP A public_html - SIN NODE.JS NI ERROR 503)',
-      '=====================================================================================',
+      'INSTRUCCIONES PARA HOSTINGER (SUBIDA POR ZIP A public_html - SIN NODE.JS NI ERROR 503/403)',
+      '=========================================================================================',
       '',
       '1. En Hostinger hPanel -> Administrador de archivos -> entra a la carpeta public_html/.',
       '   (Si tenías una app Node.js activa para este dominio, desactívala para que Apache/PHP sirva public_html/).',
       '2. Sube este archivo mercova_hostinger_public_html.zip dentro de public_html/ y haz clic en "Extraer".',
-      '   Verifica que index.html, api.php, config_tienda.php y .htaccess queden directamente en public_html/.',
-      '3. Edita public_html/config_tienda.php y coloca tu clave de MySQL en DB_PASS (o defínela como variable DB_PASSWORD):',
+      '   Verifica que index.html, api.php, config_tienda.php y .htaccess queden DIRECTAMENTE en public_html/',
+      '   (NO dentro de una subcarpeta extra).',
+      '3. Permisos recomendados si aparece 403 Forbidden:',
+      '   - Carpetas (public_html, assets, uploads): 755',
+      '   - Archivos (index.html, .htaccess, api.php, config_tienda.php): 644',
+      '4. Edita public_html/config_tienda.php y coloca tu clave de MySQL en DB_PASS (o defínela como variable DB_PASSWORD):',
       '   - DB_NAME: u619026678_db_k7m2x9',
       '   - DB_USER: u619026678_usr_a4f8c1',
-      '4. En phpMyAdmin selecciona la base de datos u619026678_db_k7m2x9:',
+      '5. En phpMyAdmin selecciona la base de datos u619026678_db_k7m2x9:',
       '   - Si está vacía, importa sql/crear_base_datos_completa.sql',
       '   - Si ya tiene tus tablas del ERP, importa solo sql/tienda_extension.sql',
-      '5. Abre tu dominio en el navegador.',
+      '6. Abre tu dominio en el navegador.',
     ].join('\n');
     entries.push({ name: 'LEEME_HOSTINGER.txt', data: Buffer.from(guide, 'utf8') });
 
