@@ -566,6 +566,15 @@ db.exec(`
     fecha_respuesta TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    scope_key TEXT PRIMARY KEY,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    first_failed_at INTEGER NOT NULL DEFAULT 0,
+    last_failed_at INTEGER NOT NULL DEFAULT 0,
+    locked_until INTEGER NOT NULL DEFAULT 0,
+    lockout_level INTEGER NOT NULL DEFAULT 0
+  );
 `);
 
 const prodCols = db.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>;
@@ -1679,6 +1688,158 @@ export const storeDb = {
        VALUES (?, ?, datetime('now'))
        ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = datetime('now')`
     ).run(key, value);
+  },
+
+  checkLoginRateLimit(keys: string[]): {
+    blocked: boolean;
+    retryAfterSeconds: number;
+    lockoutLevel: number;
+  } {
+    const now = Date.now();
+    const selectStmt = db.prepare(
+      'SELECT locked_until, lockout_level FROM auth_rate_limits WHERE scope_key = ?'
+    );
+    let maxLockedUntil = 0;
+    let maxLevel = 0;
+    for (const rawKey of keys) {
+      const scopeKey = String(rawKey || '').trim().slice(0, 120);
+      if (!scopeKey) continue;
+      const row = selectStmt.get(scopeKey) as
+        | { locked_until: number; lockout_level: number }
+        | undefined;
+      if (row && Number(row.locked_until) > now) {
+        if (Number(row.locked_until) > maxLockedUntil) {
+          maxLockedUntil = Number(row.locked_until);
+        }
+        if (Number(row.lockout_level) > maxLevel) {
+          maxLevel = Number(row.lockout_level);
+        }
+      }
+    }
+    if (maxLockedUntil > now) {
+      return {
+        blocked: true,
+        retryAfterSeconds: Math.max(1, Math.ceil((maxLockedUntil - now) / 1000)),
+        lockoutLevel: maxLevel,
+      };
+    }
+    return { blocked: false, retryAfterSeconds: 0, lockoutLevel: 0 };
+  },
+
+  recordLoginFailure(
+    keys: string[],
+    maxAttempts = 5
+  ): {
+    locked: boolean;
+    retryAfterSeconds: number;
+    remainingAttempts: number;
+    failedCount: number;
+  } {
+    const now = Date.now();
+    const WINDOW_MS = 15 * 60 * 1000;
+    const LEVEL_RESET_MS = 24 * 60 * 60 * 1000;
+    const LOCKOUT_DURATIONS_SEC = [15 * 60, 30 * 60, 60 * 60];
+
+    const selectStmt = db.prepare(
+      'SELECT failed_count, first_failed_at, last_failed_at, locked_until, lockout_level FROM auth_rate_limits WHERE scope_key = ?'
+    );
+    const upsertStmt = db.prepare(
+      `INSERT INTO auth_rate_limits (scope_key, failed_count, first_failed_at, last_failed_at, locked_until, lockout_level)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(scope_key) DO UPDATE SET
+         failed_count = excluded.failed_count,
+         first_failed_at = excluded.first_failed_at,
+         last_failed_at = excluded.last_failed_at,
+         locked_until = excluded.locked_until,
+         lockout_level = excluded.lockout_level`
+    );
+
+    let worstFailedCount = 0;
+    let worstRetryAfter = 0;
+    let isLocked = false;
+
+    const uniqueKeys = Array.from(
+      new Set(keys.map((k) => String(k || '').trim().slice(0, 120)).filter(Boolean))
+    );
+
+    for (const scopeKey of uniqueKeys) {
+      const existing = selectStmt.get(scopeKey) as
+        | {
+            failed_count: number;
+            first_failed_at: number;
+            last_failed_at: number;
+            locked_until: number;
+            lockout_level: number;
+          }
+        | undefined;
+
+      let failedCount = 1;
+      let firstFailedAt = now;
+      let lockoutLevel = 0;
+      let lockedUntil = 0;
+
+      if (existing) {
+        const prevLevel =
+          now - Number(existing.last_failed_at || 0) <= LEVEL_RESET_MS
+            ? Number(existing.lockout_level || 0)
+            : 0;
+        const lockWasActiveAndExpired =
+          Number(existing.locked_until || 0) > 0 && Number(existing.locked_until) <= now;
+        const withinWindow = now - Number(existing.first_failed_at || 0) <= WINDOW_MS;
+
+        if (Number(existing.locked_until || 0) > now) {
+          failedCount = Number(existing.failed_count || maxAttempts);
+          firstFailedAt = Number(existing.first_failed_at || now);
+          lockoutLevel = prevLevel;
+          lockedUntil = Number(existing.locked_until);
+        } else if (withinWindow && !lockWasActiveAndExpired) {
+          failedCount = Number(existing.failed_count || 0) + 1;
+          firstFailedAt = Number(existing.first_failed_at || now);
+          lockoutLevel = prevLevel;
+        } else {
+          failedCount = 1;
+          firstFailedAt = now;
+          lockoutLevel = prevLevel;
+        }
+      }
+
+      if (lockedUntil <= now && failedCount >= maxAttempts) {
+        lockoutLevel = Math.min(LOCKOUT_DURATIONS_SEC.length, lockoutLevel + 1);
+        const lockSec = LOCKOUT_DURATIONS_SEC[lockoutLevel - 1] ?? 60 * 60;
+        lockedUntil = now + lockSec * 1000;
+      }
+
+      upsertStmt.run(scopeKey, failedCount, firstFailedAt, now, lockedUntil, lockoutLevel);
+
+      if (failedCount > worstFailedCount) worstFailedCount = failedCount;
+      if (lockedUntil > now) {
+        isLocked = true;
+        const sec = Math.max(1, Math.ceil((lockedUntil - now) / 1000));
+        if (sec > worstRetryAfter) worstRetryAfter = sec;
+      }
+    }
+
+    return {
+      locked: isLocked,
+      retryAfterSeconds: worstRetryAfter,
+      remainingAttempts: isLocked ? 0 : Math.max(0, maxAttempts - worstFailedCount),
+      failedCount: worstFailedCount,
+    };
+  },
+
+  clearLoginFailures(keys: string[]): void {
+    const deleteStmt = db.prepare('DELETE FROM auth_rate_limits WHERE scope_key = ?');
+    for (const rawKey of keys) {
+      const scopeKey = String(rawKey || '').trim().slice(0, 120);
+      if (!scopeKey) continue;
+      deleteStmt.run(scopeKey);
+    }
+    // Prune expired records older than 24h to keep the table compact
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    db.prepare('DELETE FROM auth_rate_limits WHERE last_failed_at < ? AND locked_until < ?').run(
+      cutoff,
+      Date.now()
+    );
   },
 
   getPaymentMethodsConfig(): PaymentMethodConfig {

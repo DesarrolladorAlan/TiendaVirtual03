@@ -129,6 +129,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
   const [userDisplayName, setUserDisplayName] = useState('');
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
 
   const [activeTab, setActiveTab] = useState<ErpSectionId>('pedidos');
   const [sidebarSearch, setSidebarSearch] = useState('');
@@ -290,8 +291,29 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
     loadAdminData();
   }, [loadAdminData, products]);
 
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const id = window.setInterval(() => {
+      setLockoutSeconds((prev) => {
+        if (prev <= 1) {
+          setAuthError('');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [lockoutSeconds]);
+
+  const formatCountdown = (totalSec: number) => {
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (lockoutSeconds > 0) return;
     setAuthError('');
 
     if (authStatus.needsSetup) {
@@ -319,8 +341,13 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       });
       const data = await res.json();
       if (!res.ok) {
+        const retrySec = Number(data.retryAfterSeconds || 0);
+        if (res.status === 429 || retrySec > 0) {
+          setLockoutSeconds(Math.max(1, retrySec || 60));
+        }
         throw new Error(data.error || 'No se pudo iniciar sesión.');
       }
+      setLockoutSeconds(0);
       setPasswordInput('');
       setConfirmPasswordInput('');
       setUsernameInput('');
@@ -792,10 +819,11 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
                   <input
                     type="text"
                     value={usernameInput}
+                    disabled={lockoutSeconds > 0 || authSubmitting}
                     onChange={(e) => setUsernameInput(e.target.value)}
                     placeholder="Vacío = acceso Superadmin"
                     autoComplete="username"
-                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8]"
+                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8] disabled:opacity-60"
                   />
                 </div>
               )}
@@ -808,11 +836,12 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
                   type="password"
                   required
                   minLength={6}
+                  disabled={lockoutSeconds > 0 || authSubmitting}
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   placeholder="Mínimo 6 caracteres"
                   autoComplete={authStatus.needsSetup ? 'new-password' : 'current-password'}
-                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8]"
+                  className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8] disabled:opacity-60"
                 />
               </div>
 
@@ -825,40 +854,54 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
                     type="password"
                     required
                     minLength={6}
+                    disabled={lockoutSeconds > 0 || authSubmitting}
                     value={confirmPasswordInput}
                     onChange={(e) => setConfirmPasswordInput(e.target.value)}
                     placeholder="Repite tu clave"
-                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8]"
+                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8] disabled:opacity-60"
                   />
                 </div>
               )}
 
-              {authError && (
+              {(authError || lockoutSeconds > 0) && (
                 <div
                   role="alert"
-                  className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium"
+                  className={`p-3 rounded-xl border text-xs font-medium space-y-1 ${
+                    lockoutSeconds > 0
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-700'
+                  }`}
                 >
-                  {authError}
+                  {authError && <p>{authError}</p>}
+                  {lockoutSeconds > 0 && (
+                    <p className="font-mono font-semibold">
+                      Acceso bloqueado por seguridad · Disponible en {formatCountdown(lockoutSeconds)}
+                    </p>
+                  )}
                 </div>
               )}
 
               <button
                 type="submit"
-                disabled={authSubmitting}
+                disabled={authSubmitting || lockoutSeconds > 0}
                 className="w-full py-3 px-4 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-slate-400 rounded-xl transition-colors"
               >
-                {authSubmitting
-                  ? 'Verificando...'
-                  : authStatus.needsSetup
-                    ? 'Guardar clave y abrir panel'
-                    : 'Ingresar al panel'}
+                {lockoutSeconds > 0
+                  ? `Bloqueado (${formatCountdown(lockoutSeconds)})`
+                  : authSubmitting
+                    ? 'Verificando...'
+                    : authStatus.needsSetup
+                      ? 'Guardar clave y abrir panel'
+                      : 'Ingresar al panel'}
               </button>
             </form>
           )}
 
-          <div className="mt-6 pt-5 border-t border-slate-100 flex items-center gap-2 text-xs text-slate-500">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Contraseña cifrada con scrypt en servidor y sesión en memoria segura.</span>
+          <div className="mt-6 pt-5 border-t border-slate-100 flex items-start gap-2 text-xs text-slate-500">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <span>
+              Contraseña cifrada con scrypt en servidor, protección anti fuerza bruta (bloqueo temporal tras 5 intentos fallidos) y sesión en memoria segura.
+            </span>
           </div>
         </div>
       </div>

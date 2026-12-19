@@ -278,6 +278,14 @@ function hasValidImageMagicBytes(filePath: string, mime: string): boolean {
 
 async function startServer(): Promise<void> {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   // Serve uploaded seller product photos safely
@@ -312,11 +320,23 @@ async function startServer(): Promise<void> {
 
   // Health check endpoint for hosting providers (Hostinger / Cloud Run)
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, realtimeWs: true });
   });
 
+  const getClientIp = (req: Request): string => {
+    const raw = (req.ip || req.socket.remoteAddress || 'unknown').trim();
+    return raw.replace(/^::ffff:/, '').slice(0, 64) || 'unknown';
+  };
+
+  const formatLockoutDuration = (seconds: number): string => {
+    const mins = Math.ceil(seconds / 60);
+    return mins === 1 ? '1 minuto' : `${mins} minutos`;
+  };
+
+  const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
   // ---------------------------------------------------------------------------
-  // Admin Auth Routes (First-Run Setup or Env Passcode Override)
+  // Admin Auth Routes (First-Run Setup or Env Passcode Override + Brute-Force Lockout)
   // ---------------------------------------------------------------------------
   app.get('/api/admin/status', (_req, res) => {
     const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
@@ -327,9 +347,23 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/admin/setup', (req, res) => {
+  app.post('/api/admin/setup', async (req, res) => {
+    const clientIp = getClientIp(req);
+    const ipKey = `setup_ip:${clientIp}`;
+    const limitStatus = storeDb.checkLoginRateLimit([ipKey]);
+    if (limitStatus.blocked) {
+      res.setHeader('Retry-After', String(limitStatus.retryAfterSeconds));
+      res.status(429).json({
+        error: `Demasiados intentos. Espera ${formatLockoutDuration(limitStatus.retryAfterSeconds)} antes de volver a intentar.`,
+        retryAfterSeconds: limitStatus.retryAfterSeconds,
+        locked: true,
+      });
+      return;
+    }
+
     const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
     if (envPasscode.length > 0) {
+      storeDb.recordLoginFailure([ipKey], 5);
       res.status(409).json({
         error: 'La contraseña de administrador está configurada mediante variable de entorno.',
       });
@@ -337,6 +371,7 @@ async function startServer(): Promise<void> {
     }
     const existingHash = storeDb.getSetting('admin_password_hash');
     if (existingHash) {
+      storeDb.recordLoginFailure([ipKey], 5);
       res.status(409).json({ error: 'El acceso administrador ya fue configurado.' });
       return;
     }
@@ -346,6 +381,7 @@ async function startServer(): Promise<void> {
       return;
     }
     storeDb.setSetting('admin_password_hash', hashPassword(password));
+    storeDb.clearLoginFailures([ipKey]);
     const token = issueSessionToken({
       role: 'superadmin',
       username: 'superadmin',
@@ -359,25 +395,70 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/admin/login', (req, res) => {
-    const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+  app.post('/api/admin/login', async (req, res) => {
+    const clientIp = getClientIp(req);
+    const username =
+      typeof req.body?.username === 'string'
+        ? req.body.username.trim().toLowerCase().slice(0, 60)
+        : '';
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const accountKey = `acct:${username || 'superadmin'}`;
+    const ipKey = `ip:${clientIp}`;
+    const rateKeys = [ipKey, accountKey];
+
+    const lockCheck = storeDb.checkLoginRateLimit(rateKeys);
+    if (lockCheck.blocked) {
+      res.setHeader('Retry-After', String(lockCheck.retryAfterSeconds));
+      res.status(429).json({
+        error: `Acceso bloqueado temporalmente por demasiados intentos fallidos. Intenta nuevamente en ${formatLockoutDuration(lockCheck.retryAfterSeconds)}.`,
+        retryAfterSeconds: lockCheck.retryAfterSeconds,
+        remainingAttempts: 0,
+        locked: true,
+      });
+      return;
+    }
+
     if (!password) {
       res.status(400).json({ error: 'Ingresa tu contraseña de acceso.' });
       return;
     }
 
+    const rejectInvalid = async (baseMessage: string) => {
+      const failState = storeDb.recordLoginFailure(rateKeys, 5);
+      // Progressive delay to slow automated brute-force scripts
+      await sleepMs(Math.min(1200, 400 + failState.failedCount * 150));
+      if (failState.locked) {
+        res.setHeader('Retry-After', String(failState.retryAfterSeconds));
+        res.status(429).json({
+          error: `Demasiados intentos fallidos. El acceso quedó bloqueado por ${formatLockoutDuration(failState.retryAfterSeconds)}.`,
+          retryAfterSeconds: failState.retryAfterSeconds,
+          remainingAttempts: 0,
+          locked: true,
+        });
+        return;
+      }
+      const warning =
+        failState.remainingAttempts <= 2
+          ? ` Te ${failState.remainingAttempts === 1 ? 'queda 1 intento' : `quedan ${failState.remainingAttempts} intentos`} antes del bloqueo temporal.`
+          : '';
+      res.status(401).json({
+        error: `${baseMessage}${warning}`,
+        remainingAttempts: failState.remainingAttempts,
+      });
+    };
+
     // Staff account login (username + password against usuarios_erp)
     if (username.length > 0) {
       const user = storeDb.getUsuarioAuthByUsername(username);
       if (!user || !user.activo || !user.passwordHash) {
-        res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+        await rejectInvalid('Usuario o contraseña incorrectos.');
         return;
       }
       if (!verifyPassword(password, user.passwordHash)) {
-        res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+        await rejectInvalid('Usuario o contraseña incorrectos.');
         return;
       }
+      storeDb.clearLoginFailures(rateKeys);
       const token = issueSessionToken({
         role: user.rol,
         userId: user.id,
@@ -397,9 +478,10 @@ async function startServer(): Promise<void> {
     const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
     if (envPasscode.length > 0) {
       if (!timingSafeStringEqual(password, envPasscode)) {
-        res.status(401).json({ error: 'Contraseña incorrecta.' });
+        await rejectInvalid('Contraseña incorrecta.');
         return;
       }
+      storeDb.clearLoginFailures(rateKeys);
       const token = issueSessionToken({
         role: 'superadmin',
         username: 'superadmin',
@@ -420,9 +502,10 @@ async function startServer(): Promise<void> {
       return;
     }
     if (!verifyPassword(password, storedHash)) {
-      res.status(401).json({ error: 'Contraseña incorrecta.' });
+      await rejectInvalid('Contraseña incorrecta.');
       return;
     }
+    storeDb.clearLoginFailures(rateKeys);
     const token = issueSessionToken({
       role: 'superadmin',
       username: 'superadmin',

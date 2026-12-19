@@ -191,32 +191,61 @@ export function App() {
     return () => clearTimeout(timer);
   }, [toasts]);
 
-  // Real-time WebSocket connection with automatic reconnect & idempotent reconciliation
+  const fetchProductsRef = useRef(fetchProducts);
+  fetchProductsRef.current = fetchProducts;
+  const fetchRecentOrdersRef = useRef(fetchRecentOrders);
+  fetchRecentOrdersRef.current = fetchRecentOrders;
+  const pushIncomingNotificationRef = useRef(pushIncomingNotification);
+  pushIncomingNotificationRef.current = pushIncomingNotification;
+
+  // Real-time WebSocket connection (only when server supports WS; zero flood on Hostinger PHP/LiteSpeed)
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let unmounted = false;
+    let everConnected = false;
+    let reconnectAttempts = 0;
+    const MAX_RECONNECT_ATTEMPTS = 4;
 
     const connect = () => {
       if (unmounted) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        reconnectTimer = setTimeout(connect, 10000);
+        return;
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws`;
-      ws = new WebSocket(wsUrl);
+
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        setWsConnected(false);
+        return;
+      }
 
       ws.onopen = () => {
-        if (!unmounted) setWsConnected(true);
+        if (!unmounted) {
+          everConnected = true;
+          reconnectAttempts = 0;
+          setWsConnected(true);
+        }
       };
 
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
-          if (msg.event === 'product:created' || msg.event === 'product:updated' || msg.event === 'product:deleted') {
-            fetchProducts();
+          if (
+            msg.event === 'product:created' ||
+            msg.event === 'product:updated' ||
+            msg.event === 'product:deleted'
+          ) {
+            fetchProductsRef.current();
           }
           if (msg.event === 'order:created' || msg.event === 'order:updated') {
             const updatedOrder = msg.payload as Order;
-            fetchRecentOrders();
-            fetchProducts();
+            fetchRecentOrdersRef.current();
+            fetchProductsRef.current();
             if (
               activeOrderRef.current &&
               activeOrderRef.current.trackingCode === updatedOrder.trackingCode
@@ -231,7 +260,7 @@ export function App() {
             setPaymentMethodsConfig(msg.payload as PaymentMethodConfig);
           }
           if (msg.notification) {
-            pushIncomingNotification(msg.notification);
+            pushIncomingNotificationRef.current(msg.notification);
           }
         } catch {
           // Ignore malformed frames
@@ -239,31 +268,58 @@ export function App() {
       };
 
       ws.onclose = () => {
-        if (!unmounted) {
-          setWsConnected(false);
-          reconnectTimer = setTimeout(connect, 2500);
+        if (unmounted) return;
+        setWsConnected(false);
+        // If WS never connected even once (e.g. Hostinger shared hosting / LiteSpeed),
+        // stop immediately so we never flood /ws and trigger WAF 403 blocks.
+        if (!everConnected) {
+          return;
         }
+        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+          return;
+        }
+        const delayMs = Math.min(40000, 5000 * Math.pow(2, reconnectAttempts));
+        reconnectAttempts += 1;
+        reconnectTimer = setTimeout(connect, delayMs);
       };
 
       ws.onerror = () => {
-        ws?.close();
+        // Close cleanly; onclose handles stop/backoff without looping
+        if (ws && ws.readyState !== WebSocket.CLOSED && ws.readyState !== WebSocket.CLOSING) {
+          ws.close();
+        }
       };
     };
 
-    connect();
+    const initRealtime = async () => {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { realtimeWs?: boolean };
+        if (unmounted || data.realtimeWs === false) return;
+        connect();
+      } catch {
+        // Skip WebSocket if backend health check fails
+      }
+    };
+
+    initRealtime();
 
     return () => {
       unmounted = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      ws?.close();
+      if (ws && ws.readyState !== WebSocket.CLOSED && ws.readyState !== WebSocket.CLOSING) {
+        ws.close();
+      }
     };
-  }, [fetchProducts, fetchRecentOrders, pushIncomingNotification]);
+  }, []);
 
-  // Graceful polling fallback for PHP shared hosting (Hostinger) where WebSockets may not run
+  // Graceful polling fallback for PHP shared hosting (Hostinger) where WebSockets do not run
   useEffect(() => {
     if (wsConnected || page !== 'tracking' || !activeOrder?.trackingCode) return;
     const code = activeOrder.trackingCode;
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await fetch(`/api/orders/track/${encodeURIComponent(code)}`);
         if (!res.ok) return;
@@ -275,7 +331,7 @@ export function App() {
             prev.trackingEvents.length < fresh.trackingEvents.length
           ) {
             const latest = fresh.trackingEvents[fresh.trackingEvents.length - 1];
-            pushIncomingNotification({
+            pushIncomingNotificationRef.current({
               id: `poll_${fresh.trackingCode}_${latest.id}`,
               title: `Envío ${fresh.trackingCode}: ${latest.title}`,
               body: latest.location,
@@ -289,9 +345,9 @@ export function App() {
       } catch {
         // Ignore transient network errors
       }
-    }, 10000);
+    }, 20000);
     return () => clearInterval(interval);
-  }, [wsConnected, page, activeOrder?.trackingCode, pushIncomingNotification]);
+  }, [wsConnected, page, activeOrder?.trackingCode]);
 
   const handleEnablePush = async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) {

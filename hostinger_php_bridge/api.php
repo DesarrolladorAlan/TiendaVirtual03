@@ -247,10 +247,95 @@ function hydrateOrder(PDO $pdo, array $row): array
 
 try {
     $pdo = getTiendaPdo();
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+
+    if ($method === 'GET' && $route === '/health') {
+        jsonResponse(['ok' => true, 'realtimeWs' => false]);
+    }
 
     // -------------------------------------------------------------------------
-    // Admin Auth
+    // Admin Auth (with Brute-Force Lockout persisted in tienda_config)
     // -------------------------------------------------------------------------
+    $getClientIpKey = static function (): string {
+        $ip = trim((string) ($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
+        return 'login_rl_' . hash('sha256', $ip);
+    };
+
+    $readRateState = static function (PDO $pdo, string $key): array {
+        $stmt = $pdo->prepare('SELECT setting_value FROM tienda_config WHERE setting_key = ? LIMIT 1');
+        $stmt->execute([$key]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return ['count' => 0, 'first' => 0, 'locked_until' => 0, 'level' => 0];
+        }
+        $decoded = json_decode((string) $row['setting_value'], true);
+        if (!is_array($decoded)) {
+            return ['count' => 0, 'first' => 0, 'locked_until' => 0, 'level' => 0];
+        }
+        return [
+            'count' => (int) ($decoded['count'] ?? 0),
+            'first' => (int) ($decoded['first'] ?? 0),
+            'locked_until' => (int) ($decoded['locked_until'] ?? 0),
+            'level' => (int) ($decoded['level'] ?? 0),
+        ];
+    };
+
+    $saveRateState = static function (PDO $pdo, string $key, array $state): void {
+        $payload = json_encode($state);
+        $pdo->prepare(
+            'INSERT INTO tienda_config (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
+        )->execute([$key, $payload]);
+    };
+
+    $clearRateState = static function (PDO $pdo, string $key): void {
+        $pdo->prepare('DELETE FROM tienda_config WHERE setting_key = ?')->execute([$key]);
+    };
+
+    $recordLoginFailPhp = static function (PDO $pdo, string $key) use ($readRateState, $saveRateState): void {
+        $now = time();
+        $state = $readRateState($pdo, $key);
+        $windowExpired = ($state['first'] === 0) || ($now - $state['first'] > 900) || ($state['locked_until'] > 0 && $state['locked_until'] <= $now);
+        $count = $windowExpired ? 1 : ($state['count'] + 1);
+        $first = $windowExpired ? $now : $state['first'];
+        $level = ($now - $state['first'] > 7200) ? 0 : $state['level'];
+        $lockedUntil = 0;
+
+        if ($count >= 5) {
+            $level = min(3, $level + 1);
+            $durations = [900, 1800, 3600];
+            $lockedUntil = $now + $durations[$level - 1];
+        }
+
+        $saveRateState($pdo, $key, [
+            'count' => $count,
+            'first' => $first,
+            'locked_until' => $lockedUntil,
+            'level' => $level,
+        ]);
+
+        usleep(500000);
+
+        if ($lockedUntil > $now) {
+            $retryAfter = max(1, $lockedUntil - $now);
+            $mins = (int) ceil($retryAfter / 60);
+            header('Retry-After: ' . $retryAfter);
+            jsonResponse([
+                'error' => "Demasiados intentos fallidos. Acceso bloqueado por {$mins} minutos.",
+                'retryAfterSeconds' => $retryAfter,
+                'remainingAttempts' => 0,
+                'locked' => true,
+            ], 429);
+        }
+
+        $remaining = max(0, 5 - $count);
+        $warn = $remaining <= 2 ? " Te quedan {$remaining} intentos antes del bloqueo temporal." : '';
+        jsonResponse([
+            'error' => 'Contraseña incorrecta.' . $warn,
+            'remainingAttempts' => $remaining,
+        ], 401);
+    };
+
     if ($method === 'GET' && $route === '/admin/status') {
         $stmt = $pdo->prepare("SELECT setting_value FROM tienda_config WHERE setting_key = 'admin_password_hash'");
         $stmt->execute();
@@ -280,6 +365,21 @@ try {
     }
 
     if ($method === 'POST' && $route === '/admin/login') {
+        $rlKey = $getClientIpKey();
+        $now = time();
+        $rlState = $readRateState($pdo, $rlKey);
+        if ($rlState['locked_until'] > $now) {
+            $retryAfter = max(1, $rlState['locked_until'] - $now);
+            $mins = (int) ceil($retryAfter / 60);
+            header('Retry-After: ' . $retryAfter);
+            jsonResponse([
+                'error' => "Acceso bloqueado temporalmente por demasiados intentos fallidos. Espera {$mins} minutos.",
+                'retryAfterSeconds' => $retryAfter,
+                'remainingAttempts' => 0,
+                'locked' => true,
+            ], 429);
+        }
+
         $body = readJsonBody();
         $password = trim((string) ($body['password'] ?? ''));
         if ($password === '') {
@@ -287,9 +387,10 @@ try {
         }
         if (TIENDA_ADMIN_PASSCODE !== '') {
             if (!hash_equals(TIENDA_ADMIN_PASSCODE, $password)) {
-                jsonResponse(['error' => 'Contraseña incorrecta.'], 401);
+                $recordLoginFailPhp($pdo, $rlKey);
             }
-            jsonResponse(['token' => issueSessionToken($pdo)]);
+            $clearRateState($pdo, $rlKey);
+            jsonResponse(['token' => issueSessionToken($pdo), 'role' => 'superadmin', 'displayName' => 'Superadmin']);
         }
         $stmt = $pdo->prepare("SELECT setting_value FROM tienda_config WHERE setting_key = 'admin_password_hash'");
         $stmt->execute();
@@ -298,9 +399,10 @@ try {
             jsonResponse(['error' => 'Primero configura tu contraseña de administrador.'], 400);
         }
         if (!password_verify($password, (string) $row['setting_value'])) {
-            jsonResponse(['error' => 'Contraseña incorrecta.'], 401);
+            $recordLoginFailPhp($pdo, $rlKey);
         }
-        jsonResponse(['token' => issueSessionToken($pdo)]);
+        $clearRateState($pdo, $rlKey);
+        jsonResponse(['token' => issueSessionToken($pdo), 'role' => 'superadmin', 'displayName' => 'Superadmin']);
     }
 
     if ($method === 'POST' && $route === '/admin/logout') {
