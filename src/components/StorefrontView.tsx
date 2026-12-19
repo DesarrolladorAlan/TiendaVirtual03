@@ -162,10 +162,17 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                 </h2>
                 <button
                   type="button"
-                  onClick={() => onCategoryChange('Todos')}
-                  className="self-start sm:self-auto inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-white hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  onClick={() => {
+                    onCategoryChange('Todos');
+                    onSearchChange('');
+                    onSortChange('featured');
+                    const catalogEl = document.getElementById('catalogo');
+                    catalogEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className="self-start sm:self-auto inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-white hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Explorar piezas
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -176,7 +183,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
       {/* SECTION 2: Featured Product Catalog */}
       <section
         id="catalogo"
-        className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 border-t border-slate-200/70"
+        className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 border-t border-slate-200/70 scroll-mt-20"
       >
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-7">
           <div>
