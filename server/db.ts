@@ -527,6 +527,14 @@ const missingEmisorCols: Array<[string, string]> = [
   ['plin_holder', "TEXT NOT NULL DEFAULT ''"],
   ['logo_url', "TEXT NOT NULL DEFAULT ''"],
   ['actividad_economica', "TEXT NOT NULL DEFAULT ''"],
+  ['facebook_url', "TEXT NOT NULL DEFAULT ''"],
+  ['instagram_url', "TEXT NOT NULL DEFAULT ''"],
+  ['tiktok_url', "TEXT NOT NULL DEFAULT ''"],
+  ['youtube_url', "TEXT NOT NULL DEFAULT ''"],
+  ['x_url', "TEXT NOT NULL DEFAULT ''"],
+  ['linkedin_url', "TEXT NOT NULL DEFAULT ''"],
+  ['pinterest_url', "TEXT NOT NULL DEFAULT ''"],
+  ['telegram_url', "TEXT NOT NULL DEFAULT ''"],
 ];
 for (const [col, def] of missingEmisorCols) {
   if (!emisorColNames.has(col)) {
@@ -655,6 +663,14 @@ function mapEmisorRow(row: Record<string, unknown>): EmisorConfig {
     plinHolder: String(row.plin_holder || ''),
     logoUrl: String(row.logo_url || ''),
     actividadEconomica: String(row.actividad_economica || ''),
+    facebookUrl: String(row.facebook_url || ''),
+    instagramUrl: String(row.instagram_url || ''),
+    tiktokUrl: String(row.tiktok_url || ''),
+    youtubeUrl: String(row.youtube_url || ''),
+    xUrl: String(row.x_url || ''),
+    linkedinUrl: String(row.linkedin_url || ''),
+    pinterestUrl: String(row.pinterest_url || ''),
+    telegramUrl: String(row.telegram_url || ''),
   };
 }
 
@@ -1739,13 +1755,17 @@ export const storeDb = {
       .trim()
       .slice(0, 500);
 
+    const cleanSocial = (next?: string, prev?: string) => (next ?? prev ?? '').trim().slice(0, 300);
+
     db.prepare(
       `UPDATE emisor_config SET
         ruc = ?, razon_social = ?, nombre_comercial = ?, direccion = ?,
         departamento = ?, provincia = ?, distrito = ?, ubigeo = ?, telefono = ?,
         yape_qr_url = ?, yape_phone = ?, yape_holder = ?,
         plin_qr_url = ?, plin_phone = ?, plin_holder = ?,
-        logo_url = ?, actividad_economica = ?
+        logo_url = ?, actividad_economica = ?,
+        facebook_url = ?, instagram_url = ?, tiktok_url = ?, youtube_url = ?,
+        x_url = ?, linkedin_url = ?, pinterest_url = ?, telegram_url = ?
        WHERE id = 1`
     ).run(
       ruc,
@@ -1764,7 +1784,15 @@ export const storeDb = {
       (payload.plinPhone ?? current.plinPhone ?? '').trim(),
       (payload.plinHolder ?? current.plinHolder ?? '').trim(),
       (payload.logoUrl ?? current.logoUrl ?? '').trim(),
-      actividadEconomica
+      actividadEconomica,
+      cleanSocial(payload.facebookUrl, current.facebookUrl),
+      cleanSocial(payload.instagramUrl, current.instagramUrl),
+      cleanSocial(payload.tiktokUrl, current.tiktokUrl),
+      cleanSocial(payload.youtubeUrl, current.youtubeUrl),
+      cleanSocial(payload.xUrl, current.xUrl),
+      cleanSocial(payload.linkedinUrl, current.linkedinUrl),
+      cleanSocial(payload.pinterestUrl, current.pinterestUrl),
+      cleanSocial(payload.telegramUrl, current.telegramUrl)
     );
 
     if (typeof payload.jsonpeToken === 'string') {

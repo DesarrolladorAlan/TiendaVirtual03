@@ -6,6 +6,7 @@ import { LegalModal } from './components/LegalModal';
 import { NotificationCenter } from './components/NotificationCenter';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { SellerPanelView } from './components/SellerPanelView';
+import { SocialLinksBar } from './components/SocialLinksBar';
 import { StorefrontView } from './components/StorefrontView';
 import { TrackingView } from './components/TrackingView';
 import {
@@ -588,6 +589,7 @@ export function App() {
                 <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>WhatsApp: +51 950 882 945</span>
               </a>
+              <SocialLinksBar emisor={emisor} />
             </div>
 
             <div className="md:col-span-5 space-y-2">

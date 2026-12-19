@@ -12,6 +12,8 @@ import { CERTS_DIR, storeDb } from './server/db.ts';
 import { padCorrelativo } from './server/sunat.ts';
 import {
   ORDER_STATUS_META,
+  safeExternalUrl,
+  SOCIAL_NETWORK_FIELDS,
   type DeliveryType,
   type DocumentoLookupResult,
   type OrderStatus,
@@ -1203,8 +1205,27 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'URL de logo del emisor inválida.' });
         return;
       }
+      const socialPatch: Record<string, string> = {};
+      for (const field of SOCIAL_NETWORK_FIELDS) {
+        if (b[field.key] !== undefined) {
+          const raw = String(b[field.key] || '').trim();
+          if (raw === '') {
+            socialPatch[field.key] = '';
+          } else {
+            const safe = safeExternalUrl(raw);
+            if (!safe) {
+              res.status(400).json({
+                error: `La URL de ${field.label} no es válida. Debe iniciar con https:// o http://.`,
+              });
+              return;
+            }
+            socialPatch[field.key] = safe;
+          }
+        }
+      }
       const updated = storeDb.updateEmisor({
         ...b,
+        ...socialPatch,
         actividadEconomica:
           typeof b.actividadEconomica === 'string'
             ? b.actividadEconomica.trim().slice(0, 500)

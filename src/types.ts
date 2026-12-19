@@ -87,6 +87,52 @@ export interface EmisorConfig {
   plinHolder?: string;
   logoUrl?: string;
   actividadEconomica?: string;
+  facebookUrl?: string;
+  instagramUrl?: string;
+  tiktokUrl?: string;
+  youtubeUrl?: string;
+  xUrl?: string;
+  linkedinUrl?: string;
+  pinterestUrl?: string;
+  telegramUrl?: string;
+}
+
+export type SocialNetworkKey =
+  | 'facebookUrl'
+  | 'instagramUrl'
+  | 'tiktokUrl'
+  | 'youtubeUrl'
+  | 'xUrl'
+  | 'linkedinUrl'
+  | 'pinterestUrl'
+  | 'telegramUrl';
+
+export const SOCIAL_NETWORK_FIELDS: Array<{
+  key: SocialNetworkKey;
+  label: string;
+  placeholder: string;
+}> = [
+  { key: 'facebookUrl', label: 'Facebook', placeholder: 'https://www.facebook.com/tutienda' },
+  { key: 'instagramUrl', label: 'Instagram', placeholder: 'https://www.instagram.com/tutienda' },
+  { key: 'tiktokUrl', label: 'TikTok', placeholder: 'https://www.tiktok.com/@tutienda' },
+  { key: 'youtubeUrl', label: 'YouTube', placeholder: 'https://www.youtube.com/@tutienda' },
+  { key: 'xUrl', label: 'X (Twitter)', placeholder: 'https://x.com/tutienda' },
+  { key: 'linkedinUrl', label: 'LinkedIn', placeholder: 'https://www.linkedin.com/company/tutienda' },
+  { key: 'pinterestUrl', label: 'Pinterest', placeholder: 'https://www.pinterest.com/tutienda' },
+  { key: 'telegramUrl', label: 'Telegram', placeholder: 'https://t.me/tutienda' },
+];
+
+export function safeExternalUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 300) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export type LegalSectionId =

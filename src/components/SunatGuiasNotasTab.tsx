@@ -15,6 +15,7 @@ import {
 import {
   formatPEN,
   formatSunatCorrelativo,
+  SOCIAL_NETWORK_FIELDS,
   SUNAT_GRE_MOTIVOS,
   SUNAT_NC_MOTIVOS,
   type EmisorConfig,
@@ -22,6 +23,7 @@ import {
   type NotaCredito,
   type Order,
   type Product,
+  type SocialNetworkKey,
   type SunatDocType,
   type SunatSeries,
   type UbigeoEntry,
@@ -196,6 +198,16 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
   const [emPlinHolder, setEmPlinHolder] = useState(emisor.plinHolder || '');
   const [emLogoUrl, setEmLogoUrl] = useState(emisor.logoUrl || '');
   const [emActividad, setEmActividad] = useState(emisor.actividadEconomica || '');
+  const [emSocials, setEmSocials] = useState<Record<SocialNetworkKey, string>>(() => ({
+    facebookUrl: emisor.facebookUrl || '',
+    instagramUrl: emisor.instagramUrl || '',
+    tiktokUrl: emisor.tiktokUrl || '',
+    youtubeUrl: emisor.youtubeUrl || '',
+    xUrl: emisor.xUrl || '',
+    linkedinUrl: emisor.linkedinUrl || '',
+    pinterestUrl: emisor.pinterestUrl || '',
+    telegramUrl: emisor.telegramUrl || '',
+  }));
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadingQr, setUploadingQr] = useState<'yape' | 'plin' | null>(null);
   const [certFile, setCertFile] = useState<File | null>(null);
@@ -208,7 +220,28 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
   useEffect(() => {
     setEmLogoUrl(emisor.logoUrl || '');
     setEmActividad(emisor.actividadEconomica || '');
-  }, [emisor.logoUrl, emisor.actividadEconomica]);
+    setEmSocials({
+      facebookUrl: emisor.facebookUrl || '',
+      instagramUrl: emisor.instagramUrl || '',
+      tiktokUrl: emisor.tiktokUrl || '',
+      youtubeUrl: emisor.youtubeUrl || '',
+      xUrl: emisor.xUrl || '',
+      linkedinUrl: emisor.linkedinUrl || '',
+      pinterestUrl: emisor.pinterestUrl || '',
+      telegramUrl: emisor.telegramUrl || '',
+    });
+  }, [
+    emisor.logoUrl,
+    emisor.actividadEconomica,
+    emisor.facebookUrl,
+    emisor.instagramUrl,
+    emisor.tiktokUrl,
+    emisor.youtubeUrl,
+    emisor.xUrl,
+    emisor.linkedinUrl,
+    emisor.pinterestUrl,
+    emisor.telegramUrl,
+  ]);
 
   const handleUploadLogo = async (file: File) => {
     setUploadingLogo(true);
@@ -464,13 +497,14 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
           plinHolder: emPlinHolder,
           logoUrl: emLogoUrl,
           actividadEconomica: emActividad.trim(),
+          ...emSocials,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error al actualizar datos del emisor.');
       onEmisorUpdated(data as EmisorConfig);
       onFeedback(
-        'Configuración del emisor, logo, actividad económica y códigos QR guardados correctamente.'
+        'Configuración del emisor, logo, redes sociales y códigos QR guardados correctamente.'
       );
     } catch (err) {
       onFeedback(err instanceof Error ? err.message : 'Error al guardar emisor.');
@@ -1376,6 +1410,42 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
                   que generes.
                 </p>
               </div>
+            </div>
+          </div>
+
+          {/* Redes Sociales visibles en la web */}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Redes Sociales (visibles en la tienda web)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Agrega los enlaces completos (iniciando con <span className="font-mono">https://</span>)
+                de tus redes sociales. Solo los enlaces que completes se mostrarán en el pie de página
+                de la tienda.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {SOCIAL_NETWORK_FIELDS.map((field) => (
+                <div key={field.key}>
+                  <label
+                    htmlFor={`em-social-${field.key}`}
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    {field.label}
+                  </label>
+                  <input
+                    id={`em-social-${field.key}`}
+                    type="url"
+                    value={emSocials[field.key]}
+                    onChange={(e) =>
+                      setEmSocials((prev) => ({ ...prev, [field.key]: e.target.value }))
+                    }
+                    placeholder={field.placeholder}
+                    className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-xl focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+              ))}
             </div>
           </div>
 
