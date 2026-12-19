@@ -204,6 +204,72 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
     if (!adminToken) return;
     try {
       const headers = { Authorization: `Bearer ${adminToken}` };
+
+      const applyOrdersDrafts = (ordersData: Order[]) => {
+        setOrderDrafts((prev) => {
+          const next = { ...prev };
+          for (const o of ordersData) {
+            if (!next[o.id]) {
+              const currentIdx = ALL_STATUSES.indexOf(o.status);
+              const suggestedStatus =
+                currentIdx < ALL_STATUSES.length - 1 ? ALL_STATUSES[currentIdx + 1] : o.status;
+              next[o.id] = {
+                status: suggestedStatus,
+                location: ORDER_STATUS_META[suggestedStatus].defaultLocation,
+                note: ORDER_STATUS_META[suggestedStatus].defaultTitle,
+                courier: o.courier,
+              };
+            }
+          }
+          return next;
+        });
+      };
+
+      // Single consolidated request (replaces 11 simultaneous requests that can trigger Hostinger LiteSpeed 403 throttling)
+      const bootRes = await fetch('/api/admin/bootstrap', { headers });
+      if (bootRes.status === 401) {
+        onAdminTokenChange(null);
+        setUserRole(null);
+        return;
+      }
+      if (bootRes.ok) {
+        const boot = (await bootRes.json()) as {
+          me?: { role: UserRole; displayName?: string };
+          orders?: Order[];
+          stats?: StoreStats;
+          emisor?: EmisorConfig;
+          series?: SunatSeries[];
+          ubigeos?: UbigeoEntry[];
+          locales?: StoreLocal[];
+          guias?: GuiaRemision[];
+          notasCredito?: NotaCredito[];
+          products?: Product[];
+          paymentMethods?: PaymentMethodConfig;
+        };
+        const resolvedRole: UserRole = boot.me?.role || 'vendedor';
+        setUserRole(resolvedRole);
+        setUserDisplayName(boot.me?.displayName || resolvedRole);
+        if (Array.isArray(boot.orders)) {
+          setOrders(boot.orders);
+          applyOrdersDrafts(boot.orders);
+        }
+        if (boot.stats) setStats(boot.stats);
+        if (boot.emisor) setEmisor(boot.emisor);
+        if (Array.isArray(boot.series)) setSunatSeries(boot.series);
+        if (Array.isArray(boot.ubigeos)) setUbigeos(boot.ubigeos);
+        if (Array.isArray(boot.locales)) setLocales(boot.locales);
+        if (Array.isArray(boot.guias)) setGuias(boot.guias);
+        if (Array.isArray(boot.notasCredito)) setNotasCredito(boot.notasCredito);
+        if (Array.isArray(boot.products)) setAdminProducts(boot.products);
+        if (boot.paymentMethods) setPaymentMethodsConfig(boot.paymentMethods);
+        if (resolvedRole !== 'superadmin') {
+          setActiveTab((prev) => (prev === 'hostinger' ? 'pedidos' : prev));
+          setGuiasSubMode((prev) => (prev === 'emisor' ? 'guia' : prev));
+        }
+        return;
+      }
+
+      // Fallback for older PHP bridge deployments (small batches of 3 instead of 11 parallel)
       const meRes = await fetch('/api/admin/me', { headers });
       if (meRes.status === 401) {
         onAdminTokenChange(null);
@@ -219,28 +285,10 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       }
 
       const emisorEndpoint = resolvedRole === 'superadmin' ? '/api/admin/emisor' : '/api/emisor';
-      const [
-        ordersRes,
-        statsRes,
-        emisorRes,
-        seriesRes,
-        ubigRes,
-        localesRes,
-        guiasRes,
-        ncRes,
-        adminProdsRes,
-        pmRes,
-      ] = await Promise.all([
+      const [ordersRes, statsRes, emisorRes] = await Promise.all([
         fetch('/api/admin/orders', { headers }),
         fetch('/api/admin/stats', { headers }),
         fetch(emisorEndpoint, resolvedRole === 'superadmin' ? { headers } : undefined),
-        fetch('/api/admin/series', { headers }),
-        fetch('/api/admin/ubigeos', { headers }),
-        fetch('/api/admin/locales', { headers }),
-        fetch('/api/admin/guias', { headers }),
-        fetch('/api/admin/notas-credito', { headers }),
-        fetch('/api/admin/products', { headers }),
-        fetch('/api/admin/payment-methods', { headers }),
       ]);
       if (ordersRes.status === 401 || statsRes.status === 401) {
         onAdminTokenChange(null);
@@ -251,37 +299,33 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       const statsData = (await statsRes.json()) as StoreStats;
       setOrders(ordersData);
       setStats(statsData);
+      applyOrdersDrafts(ordersData);
       if (emisorRes.ok) setEmisor((await emisorRes.json()) as EmisorConfig);
+
+      const [adminProdsRes, pmRes, seriesRes] = await Promise.all([
+        fetch('/api/admin/products', { headers }),
+        fetch('/api/admin/payment-methods', { headers }),
+        fetch('/api/admin/series', { headers }),
+      ]);
+      if (adminProdsRes.ok) setAdminProducts((await adminProdsRes.json()) as Product[]);
+      if (pmRes.ok) setPaymentMethodsConfig((await pmRes.json()) as PaymentMethodConfig);
       if (seriesRes.ok) setSunatSeries((await seriesRes.json()) as SunatSeries[]);
+
+      const [ubigRes, localesRes, guiasRes, ncRes] = await Promise.all([
+        fetch('/api/admin/ubigeos', { headers }),
+        fetch('/api/admin/locales', { headers }),
+        fetch('/api/admin/guias', { headers }),
+        fetch('/api/admin/notas-credito', { headers }),
+      ]);
       if (ubigRes.ok) setUbigeos((await ubigRes.json()) as UbigeoEntry[]);
       if (localesRes.ok) setLocales((await localesRes.json()) as StoreLocal[]);
       if (guiasRes.ok) setGuias((await guiasRes.json()) as GuiaRemision[]);
       if (ncRes.ok) setNotasCredito((await ncRes.json()) as NotaCredito[]);
-      if (adminProdsRes.ok) setAdminProducts((await adminProdsRes.json()) as Product[]);
-      if (pmRes.ok) setPaymentMethodsConfig((await pmRes.json()) as PaymentMethodConfig);
 
       if (resolvedRole !== 'superadmin') {
         setActiveTab((prev) => (prev === 'hostinger' ? 'pedidos' : prev));
         setGuiasSubMode((prev) => (prev === 'emisor' ? 'guia' : prev));
       }
-
-      setOrderDrafts((prev) => {
-        const next = { ...prev };
-        for (const o of ordersData) {
-          if (!next[o.id]) {
-            const currentIdx = ALL_STATUSES.indexOf(o.status);
-            const suggestedStatus =
-              currentIdx < ALL_STATUSES.length - 1 ? ALL_STATUSES[currentIdx + 1] : o.status;
-            next[o.id] = {
-              status: suggestedStatus,
-              location: ORDER_STATUS_META[suggestedStatus].defaultLocation,
-              note: ORDER_STATUS_META[suggestedStatus].defaultTitle,
-              courier: o.courier,
-            };
-          }
-        }
-        return next;
-      });
     } catch {
       // Keep existing state on transient error
     }
@@ -289,7 +333,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
 
   useEffect(() => {
     loadAdminData();
-  }, [loadAdminData, products]);
+  }, [loadAdminData]);
 
   useEffect(() => {
     if (lockoutSeconds <= 0) return;

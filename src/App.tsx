@@ -98,10 +98,17 @@ export function App() {
     }
   }, []);
 
+  const didSkipInitialProductFetchRef = useRef(false);
+  const [wsEligible, setWsEligible] = useState<boolean>(false);
+
   useEffect(() => {
+    if (!didSkipInitialProductFetchRef.current) {
+      didSkipInitialProductFetchRef.current = true;
+      return;
+    }
     const timer = setTimeout(() => {
       fetchProducts();
-    }, 120);
+    }, 180);
     return () => clearTimeout(timer);
   }, [fetchProducts]);
 
@@ -128,11 +135,44 @@ export function App() {
     }
   }, []);
 
+  // Single consolidated initial bootstrap (1 request instead of 5 simultaneous requests on Hostinger)
   useEffect(() => {
-    fetchRecentOrders();
-    fetchEmisor();
-    fetchPaymentMethods();
-  }, [fetchRecentOrders, fetchEmisor, fetchPaymentMethods]);
+    let cancelled = false;
+    const bootstrapStorefront = async () => {
+      try {
+        const res = await fetch('/api/storefront/bootstrap', { cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            products?: Product[];
+            recentOrders?: RecentOrderSummary[];
+            emisor?: EmisorConfig;
+            paymentMethods?: PaymentMethodConfig;
+            realtimeWs?: boolean;
+          };
+          if (cancelled) return;
+          if (Array.isArray(data.products)) setProducts(data.products);
+          if (Array.isArray(data.recentOrders)) setRecentOrders(data.recentOrders);
+          if (data.emisor) setEmisor(data.emisor);
+          if (data.paymentMethods) setPaymentMethodsConfig(data.paymentMethods);
+          setWsEligible(Boolean(data.realtimeWs));
+          setLoadingProducts(false);
+          return;
+        }
+      } catch {
+        // Fall back to sequential individual fetches below (e.g. PHP bridge)
+      }
+      if (cancelled) return;
+      await fetchProductsRef.current();
+      await fetchEmisor();
+      await fetchPaymentMethods();
+      await fetchRecentOrdersRef.current();
+    };
+    bootstrapStorefront();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const brandName = (emisor?.nombreComercial || emisor?.razonSocial || '').trim();
   const whatsappHref = `https://wa.me/51950882945?text=${encodeURIComponent(
@@ -198,8 +238,9 @@ export function App() {
   const pushIncomingNotificationRef = useRef(pushIncomingNotification);
   pushIncomingNotificationRef.current = pushIncomingNotification;
 
-  // Real-time WebSocket connection (only when server supports WS; zero flood on Hostinger PHP/LiteSpeed)
+  // Real-time WebSocket connection (only when backend explicitly reports realtimeWs: true)
   useEffect(() => {
+    if (!wsEligible) return;
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let unmounted = false;
@@ -270,8 +311,6 @@ export function App() {
       ws.onclose = () => {
         if (unmounted) return;
         setWsConnected(false);
-        // If WS never connected even once (e.g. Hostinger shared hosting / LiteSpeed),
-        // stop immediately so we never flood /ws and trigger WAF 403 blocks.
         if (!everConnected) {
           return;
         }
@@ -284,26 +323,13 @@ export function App() {
       };
 
       ws.onerror = () => {
-        // Close cleanly; onclose handles stop/backoff without looping
         if (ws && ws.readyState !== WebSocket.CLOSED && ws.readyState !== WebSocket.CLOSING) {
           ws.close();
         }
       };
     };
 
-    const initRealtime = async () => {
-      try {
-        const res = await fetch('/api/health', { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = (await res.json()) as { realtimeWs?: boolean };
-        if (unmounted || data.realtimeWs === false) return;
-        connect();
-      } catch {
-        // Skip WebSocket if backend health check fails
-      }
-    };
-
-    initRealtime();
+    connect();
 
     return () => {
       unmounted = true;
@@ -312,7 +338,7 @@ export function App() {
         ws.close();
       }
     };
-  }, []);
+  }, [wsEligible]);
 
   // Graceful polling fallback for PHP shared hosting (Hostinger) where WebSockets do not run
   useEffect(() => {

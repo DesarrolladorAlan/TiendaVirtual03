@@ -288,8 +288,11 @@ async function startServer(): Promise<void> {
   });
   app.use(express.json({ limit: '1mb' }));
 
-  // Serve uploaded seller product photos safely
-  app.use('/uploads', express.static(UPLOADS_DIR, { dotfiles: 'deny', index: false }));
+  // Serve uploaded seller product photos safely with 7-day CDN/browser cache
+  app.use(
+    '/uploads',
+    express.static(UPLOADS_DIR, { dotfiles: 'deny', index: false, maxAge: '7d' })
+  );
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -318,9 +321,61 @@ async function startServer(): Promise<void> {
     ws.send(JSON.stringify({ event: 'ws:connected', payload: { ok: true } }));
   });
 
+  const supportsRealtimeWs = (req: Request): boolean => {
+    if (process.env.ENABLE_WS === 'true') return true;
+    if (process.env.ENABLE_WS === 'false') return false;
+    if (
+      req.headers['x-hcdn-request-id'] ||
+      req.headers['x-hostinger-edge'] ||
+      process.env.HOSTINGER ||
+      process.env.LSWS_EDITION
+    ) {
+      return false;
+    }
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+    return (
+      host.startsWith('localhost') ||
+      host.startsWith('127.0.0.1') ||
+      host.endsWith('.run.app')
+    );
+  };
+
   // Health check endpoint for hosting providers (Hostinger / Cloud Run)
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, realtimeWs: true });
+  app.get('/api/health', (req, res) => {
+    res.json({ ok: true, realtimeWs: supportsRealtimeWs(req) });
+  });
+
+  // Single consolidated public storefront bootstrap (replaces 5 simultaneous mount calls)
+  app.get('/api/storefront/bootstrap', (req, res) => {
+    res.json({
+      products: storeDb.listProducts({ sort: 'featured', includeSuspended: false }),
+      recentOrders: storeDb.listRecentTrackingSummaries(),
+      emisor: storeDb.getEmisor(),
+      paymentMethods: storeDb.getPaymentMethodsConfig(),
+      realtimeWs: supportsRealtimeWs(req),
+    });
+  });
+
+  // Single consolidated Seller Panel bootstrap (replaces 11 simultaneous mount calls)
+  app.get('/api/admin/bootstrap', requireAdmin, (req, res) => {
+    const session = getAuthenticatedSession(req)!;
+    res.json({
+      me: {
+        role: session.role,
+        username: session.username,
+        displayName: session.displayName,
+      },
+      orders: storeDb.listOrders(),
+      stats: storeDb.getStats(),
+      emisor: storeDb.getEmisor(),
+      series: storeDb.listSeries(),
+      ubigeos: storeDb.searchUbigeos(),
+      locales: storeDb.listLocales(),
+      guias: storeDb.listGuias(),
+      notasCredito: storeDb.listNotasCredito(),
+      products: storeDb.listProducts({ includeSuspended: true }),
+      paymentMethods: storeDb.getPaymentMethodsConfig(),
+    });
   });
 
   const getClientIp = (req: Request): string => {
@@ -2193,6 +2248,11 @@ async function startServer(): Promise<void> {
     res.status(404).json({ error: 'Endpoint API no encontrado.' });
   });
 
+  // Reject plain HTTP GETs to /ws cleanly instead of falling through to index.html
+  app.get('/ws', (_req, res) => {
+    res.status(426).json({ error: 'Upgrade Required' });
+  });
+
   app.get('/favicon.ico', (_req, res) => {
     const candidates: Array<{ file: string; type: string }> = [
       { file: path.resolve(ROOT_DIR, 'dist', 'favicon.ico'), type: 'image/x-icon' },
@@ -2202,6 +2262,7 @@ async function startServer(): Promise<void> {
     ];
     for (const candidate of candidates) {
       if (fs.existsSync(candidate.file)) {
+        res.setHeader('Cache-Control', 'public, max-age=604800');
         res.type(candidate.type).sendFile(candidate.file);
         return;
       }
@@ -2229,12 +2290,37 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distDir));
+    // Hashed Vite bundles: cache 1 year on Hostinger hCDN & browser
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      })
+    );
+    // Product & brand images: cache 7 days on Hostinger hCDN & browser
+    app.use(
+      '/src/assets',
+      express.static(path.join(distDir, 'src', 'assets'), {
+        maxAge: '7d',
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        maxAge: '1d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
