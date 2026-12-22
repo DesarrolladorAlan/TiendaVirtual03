@@ -1,6 +1,5 @@
 import { openSqliteDatabase } from './sqliteAdapter.ts';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import type {
   BusinessAnalytics,
@@ -70,41 +69,24 @@ import {
   type SunatVentaDetalleXmlItem,
 } from './sunat.ts';
 
-const MODULE_DIR = import.meta.dirname || process.cwd();
-const PROJECT_ROOT =
-  path.basename(MODULE_DIR) === 'server' ? path.resolve(MODULE_DIR, '..') : MODULE_DIR;
+import { mysqlPersistence, resolveStoragePaths } from './mysqlPersistence.ts';
 
-let DATA_DIR = path.resolve(PROJECT_ROOT, 'data');
-try {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  fs.accessSync(DATA_DIR, fs.constants.W_OK);
-} catch (err) {
-  console.warn('Primary data directory not writable, falling back to temp dir:', err);
-  DATA_DIR = path.join(os.tmpdir(), 'mercova-data');
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
+const storagePaths = resolveStoragePaths();
+export const DATA_DIR = storagePaths.DATA_DIR;
+export const DB_PATH = storagePaths.DB_PATH;
+export const CERTS_DIR = storagePaths.CERTS_DIR;
+export const UPLOADS_DIR = storagePaths.UPLOADS_DIR;
 
-const DB_PATH = path.join(DATA_DIR, 'mercova.db');
-
-export let CERTS_DIR = path.resolve(DATA_DIR, 'certs');
-try {
-  if (!fs.existsSync(CERTS_DIR)) {
-    fs.mkdirSync(CERTS_DIR, { recursive: true, mode: 0o700 });
-  }
-  fs.accessSync(CERTS_DIR, fs.constants.W_OK);
-} catch (err) {
-  console.warn('Primary certs directory not writable, falling back to temp dir:', err);
-  CERTS_DIR = path.join(os.tmpdir(), 'mercova-certs');
-  fs.mkdirSync(CERTS_DIR, { recursive: true, mode: 0o700 });
-}
+// Restore persisted SQLite snapshot + uploaded files/certs from Hostinger MySQL BEFORE SQLite opens DB_PATH
+await mysqlPersistence.initAndRestore();
 
 const db = openSqliteDatabase(DB_PATH);
 try {
-  db.pragma('journal_mode = WAL');
+  // When Hostinger MySQL persistence is active, DELETE journal mode commits directly into mercova.db
+  // so every snapshot sync is immediately self-contained without sidecar -wal files.
+  db.pragma(mysqlPersistence.isConfigured() ? 'journal_mode = DELETE' : 'journal_mode = WAL');
 } catch (err) {
-  console.warn('SQLite WAL mode unavailable, falling back to DELETE journal mode:', err);
+  console.warn('SQLite journal mode preference unavailable, falling back to DELETE:', err);
   try {
     db.pragma('journal_mode = DELETE');
   } catch {
@@ -112,6 +94,14 @@ try {
   }
 }
 db.pragma('foreign_keys = ON');
+
+export function checkpointDatabase(): void {
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch {
+    // Safe no-op when journal_mode is DELETE or pragma is restricted
+  }
+}
 
 // Initialize relational schema aligned with Hostinger MySQL u619026678_db_k7m2x9
 db.exec(`
@@ -1812,6 +1802,11 @@ function ensureAllLocalesHaveSeries(): void {
 
 ensureAllLocalesHaveSeries();
 
+// If connected to a fresh Hostinger MySQL database with no prior snapshot, upload initial seeded DB right away
+if (mysqlPersistence.isConnected() && !mysqlPersistence.hasRestoredSnapshot()) {
+  await mysqlPersistence.syncDatabaseFromDisk(checkpointDatabase, { force: true });
+}
+
 function allocateNextCorrelativo(
   tipocomp: SunatCompType,
   preferredSeriesId?: number | null,
@@ -2178,9 +2173,13 @@ export const storeDb = {
       .get() as
       | { cert_filename?: string; cert_storage_path?: string; cert_uploaded_at?: string | null }
       | undefined;
+    const rawStoragePath = String(row?.cert_storage_path || '').trim();
+    const resolvedStoragePath = rawStoragePath
+      ? path.join(CERTS_DIR, path.basename(rawStoragePath))
+      : '';
     return {
       filename: String(row?.cert_filename || ''),
-      storagePath: String(row?.cert_storage_path || ''),
+      storagePath: resolvedStoragePath,
       uploadedAt: row?.cert_uploaded_at ? String(row.cert_uploaded_at) : null,
     };
   },

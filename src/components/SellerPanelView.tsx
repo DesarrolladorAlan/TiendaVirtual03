@@ -188,6 +188,41 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
   >({});
   const [updatingOrderId, setUpdatingOrderId] = useState<number | null>(null);
 
+  // Hostinger MySQL Persistence State (Superadmin only)
+  const [persistenceStatus, setPersistenceStatus] = useState<{
+    configured: boolean;
+    connected: boolean;
+    driver: 'mysql' | 'sqlite';
+    hostLabel: string;
+    databaseName: string;
+    restoredFromMysql: boolean;
+    lastSyncAt: string | null;
+    lastSyncBytes: number;
+    syncedFilesCount: number;
+    lastError: string | null;
+  } | null>(null);
+  const [syncingPersistence, setSyncingPersistence] = useState(false);
+
+  const loadPersistenceStatus = useCallback(async () => {
+    if (!adminToken || userRole !== 'superadmin') return;
+    try {
+      const res = await fetch('/api/admin/persistence-status', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.ok) {
+        setPersistenceStatus(await res.json());
+      }
+    } catch {
+      // ignore transient fetch errors
+    }
+  }, [adminToken, userRole]);
+
+  useEffect(() => {
+    if (activeTab === 'hostinger' && userRole === 'superadmin') {
+      void loadPersistenceStatus();
+    }
+  }, [activeTab, userRole, loadPersistenceStatus]);
+
   useEffect(() => {
     fetch('/api/admin/status')
       .then((r) => r.json())
@@ -761,6 +796,55 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       );
     } catch (err) {
       setFeedbackMsg(err instanceof Error ? err.message : 'Error al descargar paquete ZIP.');
+    }
+  };
+
+  const handleManualPersistenceSync = async () => {
+    if (!adminToken) return;
+    setSyncingPersistence(true);
+    try {
+      const res = await fetch('/api/admin/persistence-sync', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.status) setPersistenceStatus(data.status);
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo sincronizar con MySQL de Hostinger.');
+      }
+      setFeedbackMsg('Base de datos sincronizada correctamente con MySQL de Hostinger.');
+    } catch (err) {
+      setFeedbackMsg(err instanceof Error ? err.message : 'Error al sincronizar con MySQL.');
+    } finally {
+      setSyncingPersistence(false);
+    }
+  };
+
+  const handleDownloadSqliteBackup = async () => {
+    if (!adminToken) return;
+    try {
+      const res = await fetch('/api/admin/backup-db', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'No se pudo descargar el respaldo .db.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mercova_backup_${new Date().toISOString().slice(0, 10)}.db`;
+      document.body.appendChild(a);
+      try {
+        a.click();
+      } finally {
+        a.parentNode?.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      setFeedbackMsg('Respaldo completo de la base de datos (.db) descargado correctamente.');
+    } catch (err) {
+      setFeedbackMsg(err instanceof Error ? err.message : 'Error al descargar respaldo .db.');
     }
   };
 
@@ -2210,8 +2294,128 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
         />
       )}
 
-      {/* TAB 4: Hostinger PHP + MySQL SUNAT Integration (u619026678_db_k7m2x9) — Superadmin Only */}
+      {/* TAB 4: Hostinger MySQL Persistence + PHP Bridge — Superadmin Only */}
       {activeTab === 'hostinger' && isSuperAdmin && (
+        <div className="space-y-6">
+          {/* Card: Persistencia Permanente en MySQL (Hostinger Node.js + GitHub Deploy) */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-slate-900">
+                    Persistencia Permanente en MySQL de Hostinger
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Conserva usuarios, Emisor SUNAT, QR Yape/Plin, locales, series, productos,
+                    pedidos, caja y archivos subidos después de cada actualización desde GitHub.
+                  </p>
+                </div>
+              </div>
+              <div className="shrink-0">
+                {persistenceStatus?.connected ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Conectado a MySQL
+                  </span>
+                ) : persistenceStatus?.configured ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                    MySQL configurado (sin conexión)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                    Modo SQLite local (falta configurar MySQL)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {persistenceStatus?.lastError && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                <span className="font-semibold">Error de conexión MySQL:</span>{' '}
+                {persistenceStatus.lastError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+              <div className="md:col-span-5 p-4 rounded-xl bg-[#FAF9F7] border border-slate-200/80 space-y-2.5 text-xs">
+                <p className="font-semibold text-slate-900">Estado de respaldo automático</p>
+                <div className="flex justify-between text-slate-600">
+                  <span>Motor activo:</span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    {persistenceStatus?.connected ? 'Hostinger MySQL + SQLite' : 'SQLite local'}
+                  </span>
+                </div>
+                {persistenceStatus?.databaseName && (
+                  <div className="flex justify-between text-slate-600">
+                    <span>Base de datos:</span>
+                    <span className="font-mono font-semibold text-slate-900">
+                      {persistenceStatus.databaseName}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between text-slate-600">
+                  <span>Última sincronización:</span>
+                  <span className="font-medium text-slate-900">
+                    {persistenceStatus?.lastSyncAt
+                      ? new Date(persistenceStatus.lastSyncAt).toLocaleString('es-PE')
+                      : 'Pendiente'}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>Tamaño BD / Archivos:</span>
+                  <span className="font-mono text-slate-900">
+                    {persistenceStatus?.lastSyncBytes
+                      ? `${(persistenceStatus.lastSyncBytes / 1024).toFixed(1)} KB`
+                      : '—'}{' '}
+                    · {persistenceStatus?.syncedFilesCount ?? 0} archivo(s)
+                  </span>
+                </div>
+                <div className="pt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleManualPersistenceSync}
+                    disabled={syncingPersistence}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${syncingPersistence ? 'animate-spin' : ''}`} />
+                    <span>
+                      {syncingPersistence ? 'Sincronizando...' : 'Sincronizar con MySQL ahora'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSqliteBackup}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Descargar respaldo .db</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="md:col-span-7 p-4 rounded-xl bg-slate-900 text-slate-100 space-y-2.5">
+                <p className="text-xs font-semibold text-white">
+                  Variables requeridas en Hostinger hPanel → Node.js → Environment Variables
+                </p>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  Agrega estas 5 variables una sola vez en el panel de tu app Node.js en Hostinger y
+                  reinicia el despliegue. Al arrancar, el servidor creará sus tablas de respaldo y
+                  conservará todos los datos y archivos QR/logos/PDFs en cada actualización futura.
+                </p>
+                <div className="font-mono text-[11px] bg-slate-950/70 border border-slate-800 rounded-lg p-3 space-y-1 text-emerald-300 overflow-x-auto">
+                  <div>DB_HOST=127.0.0.1 <span className="text-slate-500"># o el host MySQL de Hostinger</span></div>
+                  <div>DB_PORT=3306</div>
+                  <div>DB_NAME=u619026678_db_k7m2x9 <span className="text-slate-500"># tu BD en Hostinger</span></div>
+                  <div>DB_USER=tu_usuario_mysql</div>
+                  <div>DB_PASSWORD=tu_clave_mysql</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-7 space-y-5">
             <div className="flex items-center gap-2.5 text-[#1D4ED8]">
@@ -2346,6 +2550,7 @@ CREATE TABLE IF NOT EXISTS tienda_tracking (
   status VARCHAR(30) DEFAULT 'confirmado'
 );`}</pre>
           </div>
+        </div>
         </div>
       )}
 

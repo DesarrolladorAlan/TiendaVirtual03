@@ -4,11 +4,17 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import http from 'http';
 import multer from 'multer';
-import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import { WebSocket, WebSocketServer } from 'ws';
-import { CERTS_DIR, storeDb } from './server/db.ts';
+import {
+  CERTS_DIR,
+  DB_PATH,
+  UPLOADS_DIR,
+  checkpointDatabase,
+  storeDb,
+} from './server/db.ts';
+import { mysqlPersistence } from './server/mysqlPersistence.ts';
 import { padCorrelativo } from './server/sunat.ts';
 import {
   ORDER_STATUS_META,
@@ -33,17 +39,6 @@ dotenv.config({ path: path.resolve(ROOT_DIR, '.env') });
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
-let UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
-try {
-  if (!fs.existsSync(UPLOADS_DIR)) {
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-  }
-  fs.accessSync(UPLOADS_DIR, fs.constants.W_OK);
-} catch (err) {
-  console.warn('Primary uploads directory not writable, falling back to temp dir:', err);
-  UPLOADS_DIR = path.join(os.tmpdir(), 'mercova-uploads');
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
 
 // Ephemeral in-memory admin sessions (server-authoritative Bearer tokens)
 interface ActiveSession {
@@ -361,11 +356,40 @@ async function startServer(): Promise<void> {
   });
   app.use(express.json({ limit: '1mb' }));
 
-  // Serve uploaded seller product photos safely with 7-day CDN/browser cache
+  // Write-through sync to Hostinger MySQL after any successful mutating API request
+  app.use('/api', (req, res, next) => {
+    if (
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE'
+    ) {
+      res.on('finish', () => {
+        if (res.statusCode < 400 && mysqlPersistence.isConfigured()) {
+          mysqlPersistence.scheduleDatabaseSync(checkpointDatabase);
+        }
+      });
+    }
+    next();
+  });
+
+  // Serve uploaded seller product photos, logos, QR codes & Caja PDFs safely with 7-day CDN/browser cache
   app.use(
     '/uploads',
     express.static(UPLOADS_DIR, { dotfiles: 'deny', index: false, maxAge: '7d' })
   );
+
+  // On-demand fallback to hydrate persisted public uploads from Hostinger MySQL if missing on local disk
+  app.get('/uploads/:filename', async (req, res) => {
+    const filename = String(req.params.filename || '');
+    const hydrated = await mysqlPersistence.fetchPublicUploadToDisk(filename);
+    if (!hydrated) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.type(hydrated.mimeType).sendFile(hydrated.filePath);
+  });
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -1111,6 +1135,12 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'El archivo no corresponde a una imagen JPG, PNG o WebP válida.' });
         return;
       }
+      void mysqlPersistence.saveUploadedFile(
+        'uploads',
+        req.file.filename,
+        resolved,
+        req.file.mimetype
+      );
       res.status(201).json({ imageUrl: `/uploads/${req.file.filename}` });
     });
   });
@@ -1142,7 +1172,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/upload', requireAdmin, (req, res) => {
-    upload.single('image')(req, res, (err) => {
+    upload.single('image')(req, res, async (err) => {
       if (err) {
         res.status(400).json({ error: err.message || 'Error al subir la imagen.' });
         return;
@@ -1156,6 +1186,12 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'Ruta de archivo inválida.' });
         return;
       }
+      await mysqlPersistence.saveUploadedFile(
+        'uploads',
+        req.file.filename,
+        resolved,
+        req.file.mimetype
+      );
       res.status(201).json({ imageUrl: `/uploads/${req.file.filename}` });
     });
   });
@@ -1400,7 +1436,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/emisor/logo', requireSuperAdmin, (req, res) => {
-    logoUpload.single('image')(req, res, (err) => {
+    logoUpload.single('image')(req, res, async (err) => {
       if (err) {
         res.status(400).json({ error: err.message || 'No se pudo subir el logo del emisor.' });
         return;
@@ -1423,6 +1459,12 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'El archivo no corresponde a una imagen JPG, PNG o WebP válida.' });
         return;
       }
+      await mysqlPersistence.saveUploadedFile(
+        'uploads',
+        req.file.filename,
+        resolved,
+        req.file.mimetype
+      );
       res.status(201).json({ imageUrl: `/uploads/${req.file.filename}` });
     });
   });
@@ -1489,7 +1531,7 @@ async function startServer(): Promise<void> {
         next();
       });
     },
-    (req, res) => {
+    async (req, res) => {
       if (!req.file) {
         res.status(400).json({ error: 'Selecciona un archivo de certificado digital (.pfx o .p12).' });
         return;
@@ -1510,6 +1552,12 @@ async function startServer(): Promise<void> {
         } catch {
           // Ignore chmod restrictions on filesystems that don't support POSIX modes
         }
+        await mysqlPersistence.saveUploadedFile(
+          'certs',
+          req.file.filename,
+          req.file.path,
+          'application/x-pkcs12'
+        );
         const updated = storeDb.setDigitalCert({
           filename: safeOriginal,
           storagePath: req.file.path,
@@ -1517,6 +1565,7 @@ async function startServer(): Promise<void> {
         });
         if (previous.storagePath && previous.storagePath !== req.file.path) {
           removeCertFileIfOwned(previous.storagePath);
+          void mysqlPersistence.deleteUploadedFile('certs', path.basename(previous.storagePath));
         }
         broadcastEvent('emisor:updated', updated);
         res.json(updated);
@@ -1548,9 +1597,12 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.delete('/api/admin/emisor/certificado', requireSuperAdmin, (_req, res) => {
+  app.delete('/api/admin/emisor/certificado', requireSuperAdmin, async (_req, res) => {
     const previous = storeDb.getDigitalCertStorage();
     removeCertFileIfOwned(previous.storagePath);
+    if (previous.storagePath) {
+      await mysqlPersistence.deleteUploadedFile('certs', path.basename(previous.storagePath));
+    }
     const updated = storeDb.clearDigitalCert();
     broadcastEvent('emisor:updated', updated);
     res.json(updated);
@@ -2307,7 +2359,7 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/caja/adjunto', requireAdmin, (req, res) => {
-    cajaAttachmentUpload.single('archivo')(req, res, (uploadErr) => {
+    cajaAttachmentUpload.single('archivo')(req, res, async (uploadErr) => {
       if (uploadErr) {
         res.status(400).json({
           error: uploadErr instanceof Error ? uploadErr.message : 'No se pudo subir el archivo adjunto.',
@@ -2342,6 +2394,13 @@ async function startServer(): Promise<void> {
         .basename(req.file.originalname || req.file.filename)
         .replace(/[^\w.\-\s()]/g, '_')
         .slice(0, 120);
+
+      await mysqlPersistence.saveUploadedFile(
+        'uploads',
+        req.file.filename,
+        resolved,
+        req.file.mimetype
+      );
 
       res.status(201).json({
         url: `/uploads/${req.file.filename}`,
@@ -2479,6 +2538,7 @@ async function startServer(): Promise<void> {
             // ignore unlink errors
           }
         }
+        void mysqlPersistence.deleteUploadedFile('uploads', filename);
       }
       const updatedSesion = storeDb.getCajaSesionDetalle(deleted.cajaId);
       res.json({ deleted: true, sesion: updatedSesion });
@@ -2731,6 +2791,58 @@ async function startServer(): Promise<void> {
   });
 
   // ---------------------------------------------------------------------------
+  // Hostinger MySQL Persistence Status, Manual Sync & SQLite Backup (Superadmin)
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/persistence-status', requireSuperAdmin, (_req, res) => {
+    res.json(mysqlPersistence.getStatus());
+  });
+
+  app.post('/api/admin/persistence-sync', requireSuperAdmin, async (_req, res) => {
+    const statusBefore = mysqlPersistence.getStatus();
+    if (!statusBefore.configured) {
+      res.status(400).json({
+        error:
+          'Faltan configurar las variables DB_HOST, DB_NAME, DB_USER y DB_PASSWORD en Hostinger para activar la sincronización MySQL.',
+        status: statusBefore,
+      });
+      return;
+    }
+    const ok = await mysqlPersistence.syncDatabaseFromDisk(checkpointDatabase, { force: true });
+    const status = mysqlPersistence.getStatus();
+    if (!ok) {
+      res.status(502).json({
+        error: status.lastError || 'No se pudo conectar o sincronizar con MySQL de Hostinger.',
+        status,
+      });
+      return;
+    }
+    res.json({ ok: true, status });
+  });
+
+  app.get('/api/admin/backup-db', requireSuperAdmin, (_req, res) => {
+    try {
+      checkpointDatabase();
+      if (!fs.existsSync(DB_PATH)) {
+        res.status(404).json({ error: 'Archivo de base de datos no encontrado.' });
+        return;
+      }
+      const dbBuffer = fs.readFileSync(DB_PATH);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'application/vnd.sqlite3');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="mercova_backup_${dateStr}.db"`
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(dbBuffer);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'No se pudo generar el respaldo de la base de datos.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
   // API 404 & Favicon Handlers (prevent stray 404 Not Found browser/asset errors)
   // ---------------------------------------------------------------------------
   app.use('/api', (_req, res) => {
@@ -2816,6 +2928,29 @@ async function startServer(): Promise<void> {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Mercova server listening on http://0.0.0.0:${PORT}`);
+  });
+
+  let shuttingDown = false;
+  const handleShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, flushing persistence before exit...`);
+    try {
+      await mysqlPersistence.flushAndClose(checkpointDatabase);
+    } catch (err) {
+      console.error('Error flushing MySQL persistence on shutdown:', err);
+    }
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 4000).unref();
+  };
+
+  process.on('SIGTERM', () => {
+    void handleShutdown('SIGTERM');
+  });
+  process.on('SIGINT', () => {
+    void handleShutdown('SIGINT');
   });
 }
 
