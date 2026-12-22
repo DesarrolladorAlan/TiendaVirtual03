@@ -3,22 +3,26 @@ import {
   AlertTriangle,
   Archive,
   ArrowRightLeft,
+  Ban,
   Building2,
   CalendarClock,
   CheckCircle2,
   CreditCard,
+  Edit3,
   FilePlus2,
   HandCoins,
   Loader2,
   Package,
   Plus,
   Search,
+  ShieldAlert,
   ShoppingCart,
   Store,
   Trash2,
   Truck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import {
   formatPEN,
@@ -50,6 +54,7 @@ import { ProductIncrementalSearch } from './ProductIncrementalSearch';
 
 export type ErpSectionId =
   | 'indicadores'
+  | 'caja'
   | 'productos'
   | 'pedidos'
   | 'pos_proforma'
@@ -75,6 +80,7 @@ interface ErpModulesProps {
   section: ErpSectionId;
   adminToken: string;
   currentUserRole?: UserRole;
+  currentUserId?: number | null;
   products: Product[];
   orders: Order[];
   locales: StoreLocal[];
@@ -88,6 +94,7 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
   section,
   adminToken,
   currentUserRole = 'vendedor',
+  currentUserId = null,
   products,
   orders,
   locales,
@@ -165,13 +172,17 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
         if (data) setTraslados(data);
       }
       if (section === 'usuarios') {
+        if (currentUserRole === 'vendedor') {
+          setUsuarios([]);
+          return;
+        }
         const data = await fetchJson<UsuarioErp[]>('/api/admin/usuarios');
         if (data) setUsuarios(data);
       }
     } finally {
       setLoading(false);
     }
-  }, [adminToken, section]);
+  }, [adminToken, section, currentUserRole]);
 
   useEffect(() => {
     loadSectionData();
@@ -684,38 +695,99 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
     onFeedback(`Conductor ${data.nombre} guardado.`);
   };
 
+  const [editingUsuarioId, setEditingUsuarioId] = useState<number | null>(null);
   const [usrNombre, setUsrNombre] = useState('');
   const [usrUsuario, setUsrUsuario] = useState('');
   const [usrEmail, setUsrEmail] = useState('');
   const [usrPassword, setUsrPassword] = useState('');
   const [usrRol, setUsrRol] = useState<UserRole>('vendedor');
   const [usrLocalId, setUsrLocalId] = useState<number>(locales[0]?.id || 1);
+  const [usrActivo, setUsrActivo] = useState<boolean>(true);
+  const [savingUsuario, setSavingUsuario] = useState(false);
 
-  const handleCreateUsuario = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await fetch('/api/admin/usuarios', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({
-        nombre: usrNombre,
-        usuario: usrUsuario,
-        email: usrEmail,
-        password: usrPassword || undefined,
-        rol: usrRol,
-        localId: usrLocalId,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      onFeedback(data.error || 'Error al crear usuario.');
-      return;
-    }
+  const resetUsuarioForm = () => {
+    setEditingUsuarioId(null);
     setUsrNombre('');
     setUsrUsuario('');
     setUsrEmail('');
     setUsrPassword('');
+    setUsrRol('vendedor');
+    setUsrLocalId(locales[0]?.id || 1);
+    setUsrActivo(true);
+  };
+
+  const startEditUsuario = (u: UsuarioErp) => {
+    setEditingUsuarioId(u.id);
+    setUsrNombre(u.nombre);
+    setUsrUsuario(u.usuario);
+    setUsrEmail(u.email || '');
+    setUsrPassword('');
+    setUsrRol(u.rol);
+    setUsrLocalId(u.localId || locales[0]?.id || 1);
+    setUsrActivo(u.activo);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveUsuario = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingUsuario(true);
+    try {
+      const isEditing = editingUsuarioId !== null;
+      const endpoint = isEditing
+        ? `/api/admin/usuarios/${editingUsuarioId}`
+        : '/api/admin/usuarios';
+      const method = isEditing ? 'PUT' : 'POST';
+      const res = await fetch(endpoint, {
+        method,
+        headers: authHeaders(),
+        body: JSON.stringify({
+          nombre: usrNombre,
+          usuario: usrUsuario,
+          email: usrEmail,
+          password: usrPassword.trim() || undefined,
+          rol: usrRol,
+          localId: usrLocalId,
+          ...(isEditing ? { activo: usrActivo } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onFeedback(data.error || (isEditing ? 'Error al editar usuario.' : 'Error al crear usuario.'));
+        return;
+      }
+      resetUsuarioForm();
+      await loadSectionData();
+      onFeedback(
+        isEditing
+          ? `Usuario @${data.usuario} actualizado correctamente.`
+          : `Usuario @${data.usuario} (${data.rol}) creado.`
+      );
+    } finally {
+      setSavingUsuario(false);
+    }
+  };
+
+  const handleToggleSuspendUsuario = async (u: UsuarioErp) => {
+    const nextActivo = !u.activo;
+    const res = await fetch(`/api/admin/usuarios/${u.id}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({ activo: nextActivo }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      onFeedback(data.error || 'No se pudo actualizar el estado del usuario.');
+      return;
+    }
+    if (editingUsuarioId === u.id) {
+      setUsrActivo(nextActivo);
+    }
     await loadSectionData();
-    onFeedback(`Usuario ${data.usuario} (${data.rol}) creado.`);
+    onFeedback(
+      nextActivo
+        ? `Usuario @${u.usuario} reactivado.`
+        : `Usuario @${u.usuario} suspendido. Su sesión activa fue revocada.`
+    );
   };
 
   // =========================================================================
@@ -2595,142 +2667,319 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
   }
 
   if (section === 'usuarios') {
+    if (currentUserRole === 'vendedor') {
+      return (
+        <div className="bg-white border border-rose-200 rounded-2xl p-8 text-center max-w-lg mx-auto space-y-2">
+          <div className="w-11 h-11 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-5 h-5" />
+          </div>
+          <h2 className="font-display text-lg font-semibold text-slate-900">Acceso restringido</h2>
+          <p className="text-xs text-slate-600">
+            El rol <strong>Vendedor</strong> no tiene permisos para acceder al formulario ni a la gestión de usuarios.
+          </p>
+        </div>
+      );
+    }
+
+    const visibleUsuarios =
+      currentUserRole === 'superadmin'
+        ? usuarios
+        : usuarios.filter((u) => u.rol !== 'superadmin');
+    const isEditingSelf = editingUsuarioId !== null && currentUserId === editingUsuarioId;
+
     return (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <form
-          onSubmit={handleCreateUsuario}
+          onSubmit={handleSaveUsuario}
           className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 space-y-3"
         >
-          <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
-            <UserPlus className="w-4 h-4 text-[#1D4ED8]" />
-            <h2 className="font-display text-lg font-semibold text-slate-900">
-              Crear Usuario del Personal
-            </h2>
-          </div>
-          <input
-            type="text"
-            required
-            value={usrNombre}
-            onChange={(e) => setUsrNombre(e.target.value)}
-            placeholder="Nombre completo"
-            className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
-          />
-          <input
-            type="text"
-            required
-            value={usrUsuario}
-            onChange={(e) => setUsrUsuario(e.target.value)}
-            placeholder="Usuario de acceso (ej. cajero_lima)"
-            className="w-full px-3 py-2 text-xs font-mono bg-[#FAF9F7] border border-slate-200 rounded-lg"
-          />
-          <input
-            type="email"
-            value={usrEmail}
-            onChange={(e) => setUsrEmail(e.target.value)}
-            placeholder="Correo corporativo"
-            className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
-          />
-          <input
-            type="password"
-            minLength={6}
-            value={usrPassword}
-            onChange={(e) => setUsrPassword(e.target.value)}
-            placeholder="Contraseña de acceso (mín. 6 caracteres)"
-            autoComplete="new-password"
-            className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              value={usrRol}
-              onChange={(e) => setUsrRol(e.target.value as UserRole)}
-              className="px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
-            >
-              <option value="vendedor">Vendedor</option>
-              <option value="admin">Administrador</option>
-              {currentUserRole === 'superadmin' && (
-                <option value="superadmin">Superadmin</option>
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              {editingUsuarioId !== null ? (
+                <Edit3 className="w-4 h-4 text-[#1D4ED8]" />
+              ) : (
+                <UserPlus className="w-4 h-4 text-[#1D4ED8]" />
               )}
-            </select>
-            <select
-              value={usrLocalId}
-              onChange={(e) => setUsrLocalId(Number(e.target.value))}
-              className="px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
-            >
-              {locales.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.nombre}
-                </option>
-              ))}
-            </select>
+              <h2 className="font-display text-lg font-semibold text-slate-900">
+                {editingUsuarioId !== null
+                  ? 'Editar Usuario del Personal'
+                  : 'Crear Usuario del Personal'}
+              </h2>
+            </div>
+            {editingUsuarioId !== null && (
+              <button
+                type="button"
+                onClick={resetUsuarioForm}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancelar
+              </button>
+            )}
           </div>
-          <button
-            type="submit"
-            className="w-full py-2.5 text-xs font-semibold text-white bg-[#1D4ED8] rounded-xl"
-          >
-            Crear usuario
-          </button>
+
+          {editingUsuarioId !== null && (
+            <div className="px-3 py-2 rounded-lg bg-[#1D4ED8]/5 border border-[#1D4ED8]/20 text-[11px] text-[#1D4ED8]">
+              Editando cuenta <span className="font-mono font-semibold">@{usrUsuario}</span>. Deja la contraseña vacía si no deseas cambiarla.
+            </div>
+          )}
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+              Nombre completo
+            </label>
+            <input
+              type="text"
+              required
+              value={usrNombre}
+              onChange={(e) => setUsrNombre(e.target.value)}
+              placeholder="Ej. María Torres"
+              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+              Usuario de acceso
+            </label>
+            <input
+              type="text"
+              required
+              value={usrUsuario}
+              onChange={(e) => setUsrUsuario(e.target.value)}
+              placeholder="ej. cajero_lima"
+              className="w-full px-3 py-2 text-xs font-mono bg-[#FAF9F7] border border-slate-200 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+              Correo corporativo
+            </label>
+            <input
+              type="email"
+              value={usrEmail}
+              onChange={(e) => setUsrEmail(e.target.value)}
+              placeholder="correo@empresa.pe"
+              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+              {editingUsuarioId !== null
+                ? 'Nueva contraseña (opcional)'
+                : 'Contraseña de acceso'}
+            </label>
+            <input
+              type="password"
+              minLength={6}
+              value={usrPassword}
+              onChange={(e) => setUsrPassword(e.target.value)}
+              placeholder={
+                editingUsuarioId !== null
+                  ? 'Dejar vacío para conservar la clave actual'
+                  : 'Contraseña de acceso (mín. 6 caracteres)'
+              }
+              autoComplete="new-password"
+              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">Rol</label>
+              <select
+                value={usrRol}
+                disabled={isEditingSelf}
+                onChange={(e) => setUsrRol(e.target.value as UserRole)}
+                className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg disabled:opacity-60"
+              >
+                <option value="vendedor">Vendedor</option>
+                <option value="admin">Administrador</option>
+                {currentUserRole === 'superadmin' && (
+                  <option value="superadmin">Superadmin</option>
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Local asignado
+              </label>
+              {usrRol === 'superadmin' ? (
+                <div className="px-3 py-2 text-xs bg-slate-100 border border-slate-200 rounded-lg text-slate-700 font-medium">
+                  Todos los locales
+                </div>
+              ) : (
+                <select
+                  value={usrLocalId}
+                  onChange={(e) => setUsrLocalId(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
+                >
+                  {locales.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.nombre}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+
+          {editingUsuarioId !== null && !isEditingSelf && (
+            <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#FAF9F7] border border-slate-200 text-xs text-slate-700 cursor-pointer">
+              <span>Estado de la cuenta</span>
+              <span className="flex items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={usrActivo}
+                  onChange={(e) => setUsrActivo(e.target.checked)}
+                  className="rounded border-slate-300 text-[#1D4ED8]"
+                />
+                {usrActivo ? 'Activo' : 'Suspendido'}
+              </span>
+            </label>
+          )}
+
+          <div className="flex gap-2 pt-1">
+            <button
+              type="submit"
+              disabled={savingUsuario}
+              className="flex-1 py-2.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-slate-400 rounded-xl transition-colors"
+            >
+              {savingUsuario
+                ? 'Guardando...'
+                : editingUsuarioId !== null
+                  ? 'Guardar cambios'
+                  : 'Crear usuario'}
+            </button>
+            {editingUsuarioId !== null && (
+              <button
+                type="button"
+                onClick={resetUsuarioForm}
+                className="px-4 py-2.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
+              >
+                Cancelar
+              </button>
+            )}
+          </div>
         </form>
 
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
-          <h3 className="font-display text-lg font-semibold text-slate-900">
-            Gestión de Personal ({usuarios.length})
-          </h3>
-          {usuarios.map((u) => {
-            const roleLabel =
-              u.rol === 'superadmin'
-                ? 'Superadmin'
-                : u.rol === 'admin'
-                  ? 'Administrador'
-                  : 'Vendedor';
-            const canToggle = u.rol !== 'superadmin' || currentUserRole === 'superadmin';
-            return (
-              <div
-                key={u.id}
-                className="p-3 border border-slate-200 rounded-xl flex items-center justify-between text-xs"
-              >
-                <div>
-                  <p className="font-semibold text-slate-900">
-                    {u.nombre}{' '}
-                    <span className="font-mono text-[#1D4ED8]">(@{u.usuario})</span>
-                  </p>
-                  <p className="text-slate-500">
-                    Rol:{' '}
-                    <strong className={u.rol === 'superadmin' ? 'text-[#1D4ED8]' : 'text-slate-700'}>
-                      {roleLabel}
-                    </strong>{' '}
-                    · Local: {u.localNombre}
-                  </p>
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <h3 className="font-display text-lg font-semibold text-slate-900">
+              Gestión de Personal ({visibleUsuarios.length})
+            </h3>
+            <span className="text-[11px] text-slate-500">
+              {currentUserRole === 'superadmin'
+                ? 'Vista Superadmin: todos los usuarios y locales'
+                : 'Vista Administrador: personal sin cuentas Superadmin'}
+            </span>
+          </div>
+
+          {visibleUsuarios.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">
+              No hay usuarios registrados para mostrar.
+            </p>
+          ) : (
+            visibleUsuarios.map((u) => {
+              const roleLabel =
+                u.rol === 'superadmin'
+                  ? 'Superadmin'
+                  : u.rol === 'admin'
+                    ? 'Administrador'
+                    : 'Vendedor';
+              const canManage = u.rol !== 'superadmin' || currentUserRole === 'superadmin';
+              const isSelf = currentUserId !== null && u.id === currentUserId;
+              const isEditingThis = editingUsuarioId === u.id;
+
+              return (
+                <div
+                  key={u.id}
+                  className={`p-3.5 border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition-colors ${
+                    isEditingThis
+                      ? 'border-[#1D4ED8] bg-[#1D4ED8]/5'
+                      : u.activo
+                        ? 'border-slate-200 bg-white'
+                        : 'border-rose-200 bg-rose-50/40'
+                  }`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-semibold text-slate-900 truncate">{u.nombre}</p>
+                      <span className="font-mono text-[#1D4ED8]">@{u.usuario}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                          u.activo
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-rose-100 text-rose-700 border border-rose-200'
+                        }`}
+                      >
+                        {u.activo ? 'Activo' : 'Suspendido'}
+                      </span>
+                    </div>
+                    <p className="text-slate-500">
+                      Rol:{' '}
+                      <strong
+                        className={u.rol === 'superadmin' ? 'text-[#1D4ED8]' : 'text-slate-700'}
+                      >
+                        {roleLabel}
+                      </strong>{' '}
+                      · Local:{' '}
+                      <span className="text-slate-700">
+                        {u.rol === 'superadmin' ? 'Todos los locales' : u.localNombre}
+                      </span>
+                      {u.email ? ` · ${u.email}` : ''}
+                    </p>
+                  </div>
+
+                  {canManage ? (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startEditUsuario(u)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Editar
+                      </button>
+                      {isSelf ? (
+                        <span className="px-2.5 py-1.5 rounded-lg font-medium bg-slate-100 text-slate-500">
+                          Tu sesión
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSuspendUsuario(u)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
+                            u.activo
+                              ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                          }`}
+                        >
+                          {u.activo ? (
+                            <>
+                              <Ban className="w-3.5 h-3.5" />
+                              Suspender
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Reactivar
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="px-3 py-1 rounded-lg font-medium bg-slate-100 text-slate-500">
+                      Protegido
+                    </span>
+                  )}
                 </div>
-                {canToggle ? (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await fetch(`/api/admin/usuarios/${u.id}`, {
-                        method: 'PATCH',
-                        headers: authHeaders(),
-                        body: JSON.stringify({ activo: !u.activo }),
-                      });
-                      if (!res.ok) {
-                        const err = await res.json().catch(() => ({}));
-                        onFeedback(err.error || 'No se pudo actualizar el usuario.');
-                        return;
-                      }
-                      await loadSectionData();
-                    }}
-                    className={`px-3 py-1 rounded-lg font-medium ${
-                      u.activo ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                    }`}
-                  >
-                    {u.activo ? 'Activo' : 'Inactivo'}
-                  </button>
-                ) : (
-                  <span className="px-3 py-1 rounded-lg font-medium bg-slate-100 text-slate-500">
-                    Protegido
-                  </span>
-                )}
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       </div>
     );

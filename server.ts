@@ -14,6 +14,9 @@ import {
   ORDER_STATUS_META,
   safeExternalUrl,
   SOCIAL_NETWORK_FIELDS,
+  type CajaAdjuntoTipo,
+  type CajaMetodoPago,
+  type CajaMovimientoTipo,
   type DeliveryType,
   type DocumentoLookupResult,
   type OrderStatus,
@@ -47,11 +50,20 @@ interface ActiveSession {
   expiresAt: number;
   role: UserRole;
   userId?: number;
+  localId?: number;
   username: string;
   displayName: string;
 }
 const activeSessions = new Map<string, ActiveSession>();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+
+function revokeUserSessions(userId: number): void {
+  for (const [token, sess] of activeSessions.entries()) {
+    if (sess.userId === userId) {
+      activeSessions.delete(token);
+    }
+  }
+}
 
 function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -102,6 +114,26 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   const session = getAuthenticatedSession(req);
   if (!session) {
     res.status(401).json({ error: 'Tu sesión expiró. Vuelve a iniciar sesión.' });
+    return;
+  }
+  next();
+}
+
+function requireUserManager(req: Request, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Acceso restringido. Inicia sesión para continuar.' });
+    return;
+  }
+  const session = getAuthenticatedSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'Tu sesión expiró. Vuelve a iniciar sesión.' });
+    return;
+  }
+  if (session.role !== 'superadmin' && session.role !== 'admin') {
+    res
+      .status(403)
+      .json({ error: 'Acceso denegado. El usuario Vendedor no tiene acceso al módulo de usuarios.' });
     return;
   }
   next();
@@ -276,6 +308,47 @@ function hasValidImageMagicBytes(filePath: string, mime: string): boolean {
   }
 }
 
+const ALLOWED_CAJA_ATTACHMENT_MIMES = new Map<string, string>([
+  ['image/jpeg', '.jpg'],
+  ['image/png', '.png'],
+  ['image/webp', '.webp'],
+  ['application/pdf', '.pdf'],
+]);
+
+const cajaAttachmentUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+    filename: (_req, file, cb) => {
+      const ext = ALLOWED_CAJA_ATTACHMENT_MIMES.get(file.mimetype);
+      if (!ext) {
+        cb(new Error('Formato no permitido. Adjunta una imagen (JPG, PNG, WebP) o un PDF.'), '');
+        return;
+      }
+      cb(null, `caja_${crypto.randomBytes(12).toString('hex')}${ext}`);
+    },
+  }),
+  limits: { fileSize: 8 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_CAJA_ATTACHMENT_MIMES.has(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Solo se permiten imágenes (JPG, PNG, WebP) o documentos PDF (máx. 8 MB).'));
+    }
+  },
+});
+
+function hasValidPdfMagicBytes(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(5);
+    const bytesRead = fs.readSync(fd, buf, 0, 5, 0);
+    fs.closeSync(fd);
+    return bytesRead === 5 && buf.toString('ascii') === '%PDF-';
+  } catch {
+    return false;
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
@@ -345,32 +418,53 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, realtimeWs: supportsRealtimeWs(req) });
   });
 
+  const sanitizeEmisorForPublic = (emisor: ReturnType<typeof storeDb.getEmisor>) => ({
+    ...emisor,
+    hasApiToken: false,
+    hasDigitalCert: false,
+    certFilename: '',
+    certUploadedAt: null,
+    hasCertPassword: false,
+  });
+
   // Single consolidated public storefront bootstrap (replaces 5 simultaneous mount calls)
   app.get('/api/storefront/bootstrap', (req, res) => {
     res.json({
       products: storeDb.listProducts({ sort: 'featured', includeSuspended: false }),
       recentOrders: storeDb.listRecentTrackingSummaries(),
-      emisor: storeDb.getEmisor(),
+      emisor: sanitizeEmisorForPublic(storeDb.getEmisor()),
       paymentMethods: storeDb.getPaymentMethodsConfig(),
       realtimeWs: supportsRealtimeWs(req),
     });
   });
 
+  const getVisibleLocalesForSession = (session: ActiveSession) => {
+    const allLocales = storeDb.listLocales();
+    if (session.role === 'superadmin' || !session.localId) {
+      return allLocales;
+    }
+    const scoped = allLocales.filter((l) => l.id === session.localId);
+    return scoped.length > 0 ? scoped : allLocales;
+  };
+
   // Single consolidated Seller Panel bootstrap (replaces 11 simultaneous mount calls)
   app.get('/api/admin/bootstrap', requireAdmin, (req, res) => {
     const session = getAuthenticatedSession(req)!;
+    const rawEmisor = storeDb.getEmisor();
     res.json({
       me: {
         role: session.role,
+        userId: session.userId,
+        localId: session.localId,
         username: session.username,
         displayName: session.displayName,
       },
       orders: storeDb.listOrders(),
       stats: storeDb.getStats(),
-      emisor: storeDb.getEmisor(),
+      emisor: session.role === 'superadmin' ? rawEmisor : sanitizeEmisorForPublic(rawEmisor),
       series: storeDb.listSeries(),
       ubigeos: storeDb.searchUbigeos(),
-      locales: storeDb.listLocales(),
+      locales: getVisibleLocalesForSession(session),
       guias: storeDb.listGuias(),
       notasCredito: storeDb.listNotasCredito(),
       products: storeDb.listProducts({ includeSuspended: true }),
@@ -517,12 +611,15 @@ async function startServer(): Promise<void> {
       const token = issueSessionToken({
         role: user.rol,
         userId: user.id,
+        localId: user.rol === 'superadmin' ? undefined : user.localId,
         username: user.usuario,
         displayName: user.nombre,
       });
       res.json({
         token,
         role: user.rol,
+        userId: user.id,
+        localId: user.rol === 'superadmin' ? null : user.localId,
         username: user.usuario,
         displayName: user.nombre,
       });
@@ -578,6 +675,8 @@ async function startServer(): Promise<void> {
     const session = getAuthenticatedSession(req)!;
     res.json({
       role: session.role,
+      userId: session.userId,
+      localId: session.localId,
       username: session.username,
       displayName: session.displayName,
     });
@@ -624,7 +723,7 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/emisor', (_req, res) => {
-    res.json(storeDb.getEmisor());
+    res.json(sanitizeEmisorForPublic(storeDb.getEmisor()));
   });
 
   // Consulta RENIEC / SUNAT (equivalente a ApiFacturacion/consulta_api.php)
@@ -1823,8 +1922,9 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  app.get('/api/admin/locales', requireAdmin, (_req, res) => {
-    res.json(storeDb.listLocales());
+  app.get('/api/admin/locales', requireAdmin, (req, res) => {
+    const session = getAuthenticatedSession(req)!;
+    res.json(getVisibleLocalesForSession(session));
   });
 
   app.post('/api/admin/locales', requireAdmin, (req, res) => {
@@ -1962,11 +2062,16 @@ async function startServer(): Promise<void> {
     res.json(storeDb.anularTraslado(Number(req.params.id)));
   });
 
-  app.get('/api/admin/usuarios', requireAdmin, (_req, res) => {
-    res.json(storeDb.listUsuariosErp());
+  app.get('/api/admin/usuarios', requireUserManager, (req, res) => {
+    const session = getAuthenticatedSession(req)!;
+    res.json(
+      storeDb.listUsuariosErp({
+        includeSuperadmin: session.role === 'superadmin',
+      })
+    );
   });
 
-  app.post('/api/admin/usuarios', requireAdmin, (req, res) => {
+  app.post('/api/admin/usuarios', requireUserManager, (req, res) => {
     try {
       const session = getAuthenticatedSession(req)!;
       const b = req.body || {};
@@ -1985,13 +2090,17 @@ async function startServer(): Promise<void> {
         return;
       }
       const passwordHash = rawPassword.length > 0 ? hashPassword(rawPassword) : '';
+      const assignedLocalId =
+        session.role === 'superadmin'
+          ? Number(b.localId || 1)
+          : Number(session.localId || b.localId || 1);
       res.status(201).json(
         storeDb.createUsuarioErp({
           nombre: String(b.nombre || ''),
           usuario: String(b.usuario || ''),
           email: String(b.email || ''),
           rol,
-          localId: Number(b.localId || 1),
+          localId: assignedLocalId,
           passwordHash,
         })
       );
@@ -2000,7 +2109,76 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.patch('/api/admin/usuarios/:id', requireAdmin, (req, res) => {
+  app.put('/api/admin/usuarios/:id', requireUserManager, (req, res) => {
+    try {
+      const session = getAuthenticatedSession(req)!;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID inválido.' });
+        return;
+      }
+      const target = storeDb.getUsuarioErpById(id);
+      if (!target) {
+        res.status(404).json({ error: 'Usuario no encontrado.' });
+        return;
+      }
+      if (target.rol === 'superadmin' && session.role !== 'superadmin') {
+        res.status(403).json({ error: 'No tienes permiso para ver o modificar un Superadmin.' });
+        return;
+      }
+      const b = req.body || {};
+      const requestedRol = String(b.rol ?? target.rol);
+      const rol: UserRole =
+        requestedRol === 'superadmin' || requestedRol === 'admin' || requestedRol === 'vendedor'
+          ? requestedRol
+          : target.rol;
+      if (rol === 'superadmin' && session.role !== 'superadmin') {
+        res.status(403).json({ error: 'Solo el Superadmin puede asignar el rol Superadmin.' });
+        return;
+      }
+      if (session.userId && session.userId === id) {
+        if (b.activo === false) {
+          res.status(400).json({ error: 'No puedes suspender tu propia cuenta mientras tienes sesión activa.' });
+          return;
+        }
+        if (rol !== target.rol) {
+          res.status(400).json({ error: 'No puedes cambiar tu propio rol desde esta sesión.' });
+          return;
+        }
+      }
+      const rawPassword = typeof b.password === 'string' ? b.password.trim() : '';
+      if (rawPassword.length > 0 && rawPassword.length < 6) {
+        res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+        return;
+      }
+      const passwordHash = rawPassword.length > 0 ? hashPassword(rawPassword) : undefined;
+      const assignedLocalId =
+        session.role === 'superadmin'
+          ? Number(b.localId || target.localId || 1)
+          : Number(session.localId || target.localId || 1);
+      const nextActivo = b.activo !== undefined ? Boolean(b.activo) : target.activo;
+
+      const updated = storeDb.updateUsuarioErp(id, {
+        nombre: String(b.nombre ?? target.nombre),
+        usuario: String(b.usuario ?? target.usuario),
+        email: b.email !== undefined ? String(b.email) : target.email,
+        rol,
+        localId: assignedLocalId,
+        activo: nextActivo,
+        passwordHash,
+      });
+
+      if (!nextActivo || passwordHash || rol !== target.rol || assignedLocalId !== target.localId) {
+        revokeUserSessions(id);
+      }
+
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Error al editar usuario.' });
+    }
+  });
+
+  app.patch('/api/admin/usuarios/:id', requireUserManager, (req, res) => {
     const session = getAuthenticatedSession(req)!;
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -2016,6 +2194,10 @@ async function startServer(): Promise<void> {
       res.status(403).json({ error: 'Solo el Superadmin puede modificar una cuenta Superadmin.' });
       return;
     }
+    if (req.body?.activo === false && session.userId && session.userId === id) {
+      res.status(400).json({ error: 'No puedes suspender tu propia cuenta mientras tienes sesión activa.' });
+      return;
+    }
     if (typeof req.body?.password === 'string' && req.body.password.trim().length > 0) {
       const nextPass = req.body.password.trim();
       if (nextPass.length < 6) {
@@ -2023,12 +2205,265 @@ async function startServer(): Promise<void> {
         return;
       }
       storeDb.updateUsuarioPassword(id, hashPassword(nextPass));
+      revokeUserSessions(id);
     }
     if (req.body?.activo !== undefined) {
-      res.json(storeDb.toggleUsuarioErp(id, Boolean(req.body.activo)));
+      const nextActivo = Boolean(req.body.activo);
+      const updated = storeDb.toggleUsuarioErp(id, nextActivo);
+      if (!nextActivo) {
+        revokeUserSessions(id);
+      }
+      res.json(updated);
       return;
     }
     res.json(storeDb.getUsuarioErpById(id));
+  });
+
+  // ---------------------------------------------------------------------------
+  // Apertura y Cierre de Caja (Ingresos, Egresos, Categorías, Adjuntos Imagen/PDF)
+  // ---------------------------------------------------------------------------
+  const userCanAccessLocal = (session: ActiveSession, localId: number): boolean => {
+    if (session.role === 'superadmin') return true;
+    const visible = getVisibleLocalesForSession(session);
+    return visible.some((l) => l.id === localId);
+  };
+
+  app.get('/api/admin/caja/categorias', requireAdmin, (req, res) => {
+    const rawTipo = typeof req.query.tipo === 'string' ? req.query.tipo.toUpperCase() : '';
+    const tipo: CajaMovimientoTipo | undefined =
+      rawTipo === 'INGRESO' || rawTipo === 'EGRESO' ? rawTipo : undefined;
+    res.json(storeDb.listCajaCategorias(tipo));
+  });
+
+  app.post('/api/admin/caja/categorias', requireAdmin, (req, res) => {
+    try {
+      const rawTipo = String(req.body?.tipo || '').toUpperCase();
+      if (rawTipo !== 'INGRESO' && rawTipo !== 'EGRESO') {
+        res.status(400).json({ error: 'Indica si el tipo es INGRESO o EGRESO.' });
+        return;
+      }
+      const nombre = typeof req.body?.nombre === 'string' ? req.body.nombre : '';
+      const created = storeDb.createCajaCategoria(rawTipo, nombre);
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'No se pudo crear el tipo de movimiento.',
+      });
+    }
+  });
+
+  app.post('/api/admin/caja/adjunto', requireAdmin, (req, res) => {
+    cajaAttachmentUpload.single('archivo')(req, res, (uploadErr) => {
+      if (uploadErr) {
+        res.status(400).json({
+          error: uploadErr instanceof Error ? uploadErr.message : 'No se pudo subir el archivo adjunto.',
+        });
+        return;
+      }
+      if (!req.file) {
+        res.status(400).json({ error: 'Adjunta una imagen (JPG, PNG, WebP) o un PDF.' });
+        return;
+      }
+      const resolved = path.resolve(UPLOADS_DIR, req.file.filename);
+      const isPdf = req.file.mimetype === 'application/pdf';
+      const validMagic = isPdf
+        ? hasValidPdfMagicBytes(resolved)
+        : hasValidImageMagicBytes(resolved, req.file.mimetype);
+
+      if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !validMagic) {
+        try {
+          if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
+        } catch {
+          // ignore cleanup failure
+        }
+        res.status(400).json({
+          error: isPdf
+            ? 'El archivo PDF no es válido o está dañado.'
+            : 'El archivo de imagen no es válido o está dañado.',
+        });
+        return;
+      }
+
+      const safeName = path
+        .basename(req.file.originalname || req.file.filename)
+        .replace(/[^\w.\-\s()]/g, '_')
+        .slice(0, 120);
+
+      res.status(201).json({
+        url: `/uploads/${req.file.filename}`,
+        nombre: safeName || req.file.filename,
+        tipo: (isPdf ? 'pdf' : 'image') as CajaAdjuntoTipo,
+      });
+    });
+  });
+
+  app.get('/api/admin/caja/sesiones', requireAdmin, (req, res) => {
+    const session = getAuthenticatedSession(req)!;
+    const visibleLocalIds =
+      session.role === 'superadmin'
+        ? undefined
+        : getVisibleLocalesForSession(session).map((l) => l.id);
+    res.json(storeDb.listCajaSesiones({ localIds: visibleLocalIds }));
+  });
+
+  app.get('/api/admin/caja/sesiones/:id', requireAdmin, (req, res) => {
+    const session = getAuthenticatedSession(req)!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID de sesión de caja inválido.' });
+      return;
+    }
+    const detail = storeDb.getCajaSesionDetalle(id);
+    if (!detail) {
+      res.status(404).json({ error: 'Sesión de caja no encontrada.' });
+      return;
+    }
+    if (!userCanAccessLocal(session, detail.localId)) {
+      res.status(403).json({ error: 'No tienes permiso para ver la caja de este local.' });
+      return;
+    }
+    res.json(detail);
+  });
+
+  app.post('/api/admin/caja/abrir', requireAdmin, (req, res) => {
+    try {
+      const session = getAuthenticatedSession(req)!;
+      const requestedLocalId = Number(req.body?.localId || session.localId || 1);
+      if (!Number.isInteger(requestedLocalId) || requestedLocalId <= 0) {
+        res.status(400).json({ error: 'Selecciona un local válido.' });
+        return;
+      }
+      if (!userCanAccessLocal(session, requestedLocalId)) {
+        res.status(403).json({ error: 'No tienes permiso para abrir caja en este local.' });
+        return;
+      }
+      const created = storeDb.openCajaSesion({
+        localId: requestedLocalId,
+        montoInicial: Number(req.body?.montoInicial ?? 0),
+        usuarioApertura: session.displayName || session.username || 'Administrador',
+        observacionesApertura:
+          typeof req.body?.observacionesApertura === 'string' ? req.body.observacionesApertura : '',
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'No se pudo abrir la caja.',
+      });
+    }
+  });
+
+  app.post('/api/admin/caja/sesiones/:id/movimientos', requireAdmin, (req, res) => {
+    try {
+      const session = getAuthenticatedSession(req)!;
+      const cajaId = Number(req.params.id);
+      if (!Number.isInteger(cajaId) || cajaId <= 0) {
+        res.status(400).json({ error: 'ID de caja inválido.' });
+        return;
+      }
+      const existing = storeDb.getCajaSesionDetalle(cajaId);
+      if (!existing) {
+        res.status(404).json({ error: 'Sesión de caja no encontrada.' });
+        return;
+      }
+      if (!userCanAccessLocal(session, existing.localId)) {
+        res.status(403).json({ error: 'No tienes permiso para registrar movimientos en esta caja.' });
+        return;
+      }
+      const b = req.body || {};
+      const rawTipo = String(b.tipo || '').toUpperCase();
+      if (rawTipo !== 'INGRESO' && rawTipo !== 'EGRESO') {
+        res.status(400).json({ error: 'Tipo de movimiento inválido (INGRESO o EGRESO).' });
+        return;
+      }
+      const result = storeDb.addCajaMovimiento({
+        cajaId,
+        tipo: rawTipo,
+        categoriaId: b.categoriaId ? Number(b.categoriaId) : null,
+        categoriaNombre: typeof b.categoriaNombre === 'string' ? b.categoriaNombre : undefined,
+        concepto: typeof b.concepto === 'string' ? b.concepto : '',
+        metodoPago: String(b.metodoPago || 'efectivo') as CajaMetodoPago,
+        monto: Number(b.monto ?? 0),
+        comprobanteRef: typeof b.comprobanteRef === 'string' ? b.comprobanteRef : '',
+        adjuntoUrl: typeof b.adjuntoUrl === 'string' ? b.adjuntoUrl : '',
+        adjuntoNombre: typeof b.adjuntoNombre === 'string' ? b.adjuntoNombre : '',
+        adjuntoTipo: (typeof b.adjuntoTipo === 'string' ? b.adjuntoTipo : '') as CajaAdjuntoTipo,
+        usuarioRegistro: session.displayName || session.username || 'Administrador',
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'No se pudo registrar el movimiento.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/caja/movimientos/:id', requireAdmin, (req, res) => {
+    try {
+      const session = getAuthenticatedSession(req)!;
+      const movId = Number(req.params.id);
+      if (!Number.isInteger(movId) || movId <= 0) {
+        res.status(400).json({ error: 'ID de movimiento inválido.' });
+        return;
+      }
+      const movInfo = storeDb.getCajaMovimientoById(movId);
+      if (!movInfo) {
+        res.status(404).json({ error: 'Movimiento no encontrado.' });
+        return;
+      }
+      if (!userCanAccessLocal(session, movInfo.localId)) {
+        res.status(403).json({ error: 'No tienes permiso para eliminar movimientos de esta caja.' });
+        return;
+      }
+      const deleted = storeDb.deleteCajaMovimiento(movId);
+      if (deleted.adjuntoUrl && deleted.adjuntoUrl.startsWith('/uploads/caja_')) {
+        const filename = path.basename(deleted.adjuntoUrl);
+        const resolved = path.resolve(UPLOADS_DIR, filename);
+        if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+          try {
+            fs.unlinkSync(resolved);
+          } catch {
+            // ignore unlink errors
+          }
+        }
+      }
+      const updatedSesion = storeDb.getCajaSesionDetalle(deleted.cajaId);
+      res.json({ deleted: true, sesion: updatedSesion });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'No se pudo eliminar el movimiento.',
+      });
+    }
+  });
+
+  app.post('/api/admin/caja/sesiones/:id/cerrar', requireAdmin, (req, res) => {
+    try {
+      const session = getAuthenticatedSession(req)!;
+      const cajaId = Number(req.params.id);
+      if (!Number.isInteger(cajaId) || cajaId <= 0) {
+        res.status(400).json({ error: 'ID de sesión de caja inválido.' });
+        return;
+      }
+      const existing = storeDb.getCajaSesionDetalle(cajaId);
+      if (!existing) {
+        res.status(404).json({ error: 'Sesión de caja no encontrada.' });
+        return;
+      }
+      if (!userCanAccessLocal(session, existing.localId)) {
+        res.status(403).json({ error: 'No tienes permiso para cerrar la caja de este local.' });
+        return;
+      }
+      const closed = storeDb.closeCajaSesion(cajaId, {
+        montoCierreReal: Number(req.body?.montoCierreReal ?? 0),
+        usuarioCierre: session.displayName || session.username || 'Administrador',
+        observacionesCierre:
+          typeof req.body?.observacionesCierre === 'string' ? req.body.observacionesCierre : '',
+      });
+      res.json(closed);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'No se pudo cerrar la caja.',
+      });
+    }
   });
 
   app.get('/api/admin/export-sql', requireSuperAdmin, (_req, res) => {

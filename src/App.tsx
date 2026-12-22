@@ -500,9 +500,9 @@ export function App() {
   const unreadNotifications = notifications.filter((n) => !n.read).length;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF9F7] text-slate-900">
+    <div className="min-h-screen flex flex-col bg-[#FAF9F7] text-slate-900 print:bg-white">
       {/* Strict 3-Zone Top Navigation Bar (1 row, gap-8) */}
-      <header className="sticky top-0 z-40 bg-[#FAF9F7]/95 backdrop-blur-md border-b border-slate-200/80">
+      <header className="sticky top-0 z-40 bg-[#FAF9F7]/95 backdrop-blur-md border-b border-slate-200/80 print:hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
@@ -642,7 +642,7 @@ export function App() {
       </main>
 
       {/* Quiet Structured Footer with Mandatory Legal Sections (Perú / Indecopi) */}
-      <footer className="border-t border-slate-200/80 bg-white mt-12">
+      <footer className="border-t border-slate-200/80 bg-white mt-12 print:hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-9 space-y-6 text-xs text-slate-500">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
             <div className="md:col-span-4 space-y-1.5">

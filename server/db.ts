@@ -4,6 +4,15 @@ import os from 'os';
 import path from 'path';
 import type {
   BusinessAnalytics,
+  CajaAdjuntoTipo,
+  CajaCategoria,
+  CajaMetodoPago,
+  CajaMetodoResumen,
+  CajaMovimiento,
+  CajaMovimientoTipo,
+  CajaPedidoIngreso,
+  CajaSesion,
+  CajaSesionDetalle,
   ClienteErp,
   CompraDetalleItem,
   CompraErp,
@@ -46,6 +55,7 @@ import type {
 } from '../src/types.ts';
 import {
   ALL_PAYMENT_METHODS,
+  CAJA_METODO_PAGO_LABELS,
   DEFAULT_PAYMENT_METHODS,
   PRODUCT_UNITS_META,
   SUNAT_GRE_MOTIVOS,
@@ -575,7 +585,86 @@ db.exec(`
     locked_until INTEGER NOT NULL DEFAULT 0,
     lockout_level INTEGER NOT NULL DEFAULT 0
   );
+
+  CREATE TABLE IF NOT EXISTS caja_categorias (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tipo TEXT NOT NULL,
+    nombre TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(tipo, nombre)
+  );
+
+  CREATE TABLE IF NOT EXISTS caja_sesiones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    codigo TEXT NOT NULL UNIQUE,
+    local_id INTEGER NOT NULL DEFAULT 1,
+    usuario_apertura TEXT NOT NULL DEFAULT 'Administrador',
+    usuario_cierre TEXT NOT NULL DEFAULT '',
+    fecha_apertura TEXT NOT NULL DEFAULT (datetime('now')),
+    fecha_cierre TEXT,
+    monto_inicial REAL NOT NULL DEFAULT 0,
+    total_ingresos_pedidos REAL NOT NULL DEFAULT 0,
+    cantidad_pedidos_atendidos INTEGER NOT NULL DEFAULT 0,
+    total_ingresos_manuales REAL NOT NULL DEFAULT 0,
+    total_egresos REAL NOT NULL DEFAULT 0,
+    monto_esperado REAL NOT NULL DEFAULT 0,
+    monto_cierre_real REAL,
+    diferencia REAL NOT NULL DEFAULT 0,
+    estado TEXT NOT NULL DEFAULT 'ABIERTA',
+    observaciones_apertura TEXT NOT NULL DEFAULT '',
+    observaciones_cierre TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS caja_movimientos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    caja_id INTEGER NOT NULL,
+    tipo TEXT NOT NULL,
+    categoria_id INTEGER,
+    categoria_nombre TEXT NOT NULL,
+    concepto TEXT NOT NULL,
+    metodo_pago TEXT NOT NULL DEFAULT 'efectivo',
+    monto REAL NOT NULL,
+    comprobante_ref TEXT NOT NULL DEFAULT '',
+    adjunto_url TEXT NOT NULL DEFAULT '',
+    adjunto_nombre TEXT NOT NULL DEFAULT '',
+    adjunto_tipo TEXT NOT NULL DEFAULT '',
+    usuario_registro TEXT NOT NULL DEFAULT 'Administrador',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (caja_id) REFERENCES caja_sesiones(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_caja_sesiones_local_estado ON caja_sesiones(local_id, estado);
+  CREATE INDEX IF NOT EXISTS idx_caja_movimientos_caja_id ON caja_movimientos(caja_id);
 `);
+
+const cajaCatCountRow = db.prepare('SELECT COUNT(*) as c FROM caja_categorias').get() as { c: number };
+if (Number(cajaCatCountRow?.c || 0) === 0) {
+  const insCat = db.prepare('INSERT OR IGNORE INTO caja_categorias (tipo, nombre) VALUES (?, ?)');
+  const defaultEgresos = [
+    'Pago a proveedores',
+    'Servicios (luz, agua, internet)',
+    'Movilidad / Delivery',
+    'Compra de insumos',
+    'Alquiler',
+    'Pago de personal / Adelantos',
+    'Mantenimiento y limpieza',
+    'Gastos varios',
+  ];
+  const defaultIngresos = [
+    'Aporte de efectivo a caja',
+    'Cobranza de crédito / deuda',
+    'Venta sin comprobante / otros',
+    'Devolución de proveedor',
+    'Ingreso extraordinario',
+  ];
+  for (const name of defaultEgresos) {
+    insCat.run('EGRESO', name);
+  }
+  for (const name of defaultIngresos) {
+    insCat.run('INGRESO', name);
+  }
+}
 
 const prodCols = db.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>;
 const prodColNames = new Set(prodCols.map((c) => c.name));
@@ -4825,11 +4914,13 @@ export const storeDb = {
     return this.listTraslados().find((t) => t.id === id) || null;
   },
 
-  listUsuariosErp(): UsuarioErp[] {
-    const rows = db.prepare('SELECT * FROM usuarios_erp ORDER BY id ASC').all() as Record<
-      string,
-      unknown
-    >[];
+  listUsuariosErp(options?: { includeSuperadmin?: boolean }): UsuarioErp[] {
+    const includeSuperadmin = options?.includeSuperadmin !== false;
+    const rows = (
+      includeSuperadmin
+        ? db.prepare('SELECT * FROM usuarios_erp ORDER BY id ASC').all()
+        : db.prepare("SELECT * FROM usuarios_erp WHERE rol != 'superadmin' ORDER BY id ASC").all()
+    ) as Record<string, unknown>[];
     const locales = this.listLocales();
     const localMap = new Map(locales.map((l) => [l.id, l.nombre]));
     return rows.map((r) => {
@@ -4838,14 +4929,18 @@ export const storeDb = {
         rawRol === 'superadmin' || rawRol === 'admin' || rawRol === 'vendedor'
           ? rawRol
           : 'vendedor';
+      const localId = Number(r.local_id || 1);
       return {
         id: Number(r.id),
         nombre: String(r.nombre),
         usuario: String(r.usuario),
         email: String(r.email || ''),
         rol,
-        localId: Number(r.local_id || 1),
-        localNombre: localMap.get(Number(r.local_id || 1)) || 'Local Principal',
+        localId,
+        localNombre:
+          rol === 'superadmin'
+            ? 'Todos los locales'
+            : localMap.get(localId) || 'Local Principal',
         activo: Boolean(r.activo),
         createdAt: String(r.created_at),
       };
@@ -4857,13 +4952,16 @@ export const storeDb = {
     nombre: string;
     usuario: string;
     rol: UserRole;
+    localId: number;
     activo: boolean;
     passwordHash: string;
   } | null {
     const normalized = usuario.trim().toLowerCase();
     if (!normalized) return null;
     const row = db
-      .prepare('SELECT id, nombre, usuario, rol, activo, password_hash FROM usuarios_erp WHERE usuario = ?')
+      .prepare(
+        'SELECT id, nombre, usuario, rol, local_id, activo, password_hash FROM usuarios_erp WHERE usuario = ?'
+      )
       .get(normalized) as Record<string, unknown> | undefined;
     if (!row) return null;
     const rawRol = String(row.rol || 'vendedor');
@@ -4876,13 +4974,14 @@ export const storeDb = {
       nombre: String(row.nombre),
       usuario: String(row.usuario),
       rol,
+      localId: Number(row.local_id || 1),
       activo: Boolean(row.activo),
       passwordHash: String(row.password_hash || ''),
     };
   },
 
   getUsuarioErpById(id: number): UsuarioErp | null {
-    return this.listUsuariosErp().find((u) => u.id === id) || null;
+    return this.listUsuariosErp({ includeSuperadmin: true }).find((u) => u.id === id) || null;
   },
 
   createUsuarioErp(input: {
@@ -4899,6 +4998,14 @@ export const storeDb = {
     if (!/^[a-z0-9._-]{3,40}$/.test(usuario)) {
       throw new Error('El usuario debe tener entre 3 y 40 caracteres (letras, números, punto, guión).');
     }
+    const existing = db.prepare('SELECT id FROM usuarios_erp WHERE usuario = ?').get(usuario);
+    if (existing) {
+      throw new Error(`El usuario "@${usuario}" ya existe. Elige otro nombre de usuario.`);
+    }
+    const locales = this.listLocales();
+    const validLocalId = locales.some((l) => l.id === Number(input.localId))
+      ? Number(input.localId)
+      : locales[0]?.id || 1;
     const res = db
       .prepare(
         `INSERT INTO usuarios_erp (nombre, usuario, email, rol, local_id, activo, password_hash)
@@ -4909,11 +5016,78 @@ export const storeDb = {
         usuario,
         (input.email || '').trim(),
         input.rol,
-        input.localId || 1,
+        validLocalId,
         input.passwordHash || ''
       );
     const id = Number(res.lastInsertRowid);
-    return this.listUsuariosErp().find((u) => u.id === id)!;
+    return this.getUsuarioErpById(id)!;
+  },
+
+  updateUsuarioErp(
+    id: number,
+    input: {
+      nombre: string;
+      usuario: string;
+      email?: string;
+      rol: UserRole;
+      localId: number;
+      activo?: boolean;
+      passwordHash?: string;
+    }
+  ): UsuarioErp {
+    const current = this.getUsuarioErpById(id);
+    if (!current) {
+      throw new Error('Usuario no encontrado.');
+    }
+    const nombre = input.nombre.trim();
+    const usuario = input.usuario.trim().toLowerCase();
+    if (!nombre || !usuario) throw new Error('Nombre y usuario son obligatorios.');
+    if (!/^[a-z0-9._-]{3,40}$/.test(usuario)) {
+      throw new Error('El usuario debe tener entre 3 y 40 caracteres (letras, números, punto, guión).');
+    }
+    const duplicate = db
+      .prepare('SELECT id FROM usuarios_erp WHERE usuario = ? AND id != ?')
+      .get(usuario, id);
+    if (duplicate) {
+      throw new Error(`El usuario "@${usuario}" ya está registrado en otra cuenta.`);
+    }
+    const locales = this.listLocales();
+    const validLocalId = locales.some((l) => l.id === Number(input.localId))
+      ? Number(input.localId)
+      : current.localId || locales[0]?.id || 1;
+    const nextActivo = input.activo !== undefined ? (input.activo ? 1 : 0) : current.activo ? 1 : 0;
+
+    if (input.passwordHash && input.passwordHash.length > 0) {
+      db.prepare(
+        `UPDATE usuarios_erp
+         SET nombre = ?, usuario = ?, email = ?, rol = ?, local_id = ?, activo = ?, password_hash = ?
+         WHERE id = ?`
+      ).run(
+        nombre,
+        usuario,
+        (input.email || '').trim(),
+        input.rol,
+        validLocalId,
+        nextActivo,
+        input.passwordHash,
+        id
+      );
+    } else {
+      db.prepare(
+        `UPDATE usuarios_erp
+         SET nombre = ?, usuario = ?, email = ?, rol = ?, local_id = ?, activo = ?
+         WHERE id = ?`
+      ).run(
+        nombre,
+        usuario,
+        (input.email || '').trim(),
+        input.rol,
+        validLocalId,
+        nextActivo,
+        id
+      );
+    }
+    return this.getUsuarioErpById(id)!;
   },
 
   updateUsuarioPassword(id: number, passwordHash: string): UsuarioErp | null {
@@ -4923,7 +5097,7 @@ export const storeDb = {
 
   toggleUsuarioErp(id: number, activo: boolean): UsuarioErp | null {
     db.prepare('UPDATE usuarios_erp SET activo = ? WHERE id = ?').run(activo ? 1 : 0, id);
-    return this.listUsuariosErp().find((u) => u.id === id) || null;
+    return this.getUsuarioErpById(id);
   },
 
   listReclamaciones(): Reclamacion[] {
@@ -5030,5 +5204,608 @@ export const storeDb = {
       unknown
     >;
     return mapReclamacionRow(row);
+  },
+
+  // ---------------------------------------------------------------------------
+  // Apertura y Cierre de Caja (Ingresos, Egresos, Categorías, Pedidos Atendidos)
+  // ---------------------------------------------------------------------------
+  listCajaCategorias(tipo?: CajaMovimientoTipo): CajaCategoria[] {
+    const rows = tipo
+      ? (db
+          .prepare('SELECT id, tipo, nombre FROM caja_categorias WHERE tipo = ? ORDER BY nombre ASC')
+          .all(tipo) as Array<Record<string, unknown>>)
+      : (db
+          .prepare('SELECT id, tipo, nombre FROM caja_categorias ORDER BY tipo ASC, nombre ASC')
+          .all() as Array<Record<string, unknown>>);
+    return rows.map((r) => ({
+      id: Number(r.id),
+      tipo: String(r.tipo) === 'INGRESO' ? 'INGRESO' : 'EGRESO',
+      nombre: String(r.nombre || ''),
+    }));
+  },
+
+  createCajaCategoria(tipo: CajaMovimientoTipo, nombreRaw: string): CajaCategoria {
+    const cleanTipo: CajaMovimientoTipo = tipo === 'INGRESO' ? 'INGRESO' : 'EGRESO';
+    const nombre = nombreRaw.trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (nombre.length < 2) {
+      throw new Error('Ingresa un nombre válido para el nuevo tipo (mínimo 2 caracteres).');
+    }
+    const existing = db
+      .prepare('SELECT id, tipo, nombre FROM caja_categorias WHERE tipo = ? AND LOWER(nombre) = LOWER(?)')
+      .get(cleanTipo, nombre) as Record<string, unknown> | undefined;
+    if (existing) {
+      return {
+        id: Number(existing.id),
+        tipo: cleanTipo,
+        nombre: String(existing.nombre),
+      };
+    }
+    const res = db
+      .prepare('INSERT INTO caja_categorias (tipo, nombre) VALUES (?, ?)')
+      .run(cleanTipo, nombre);
+    return {
+      id: Number(res.lastInsertRowid),
+      tipo: cleanTipo,
+      nombre,
+    };
+  },
+
+  getCajaPedidosAtendidos(
+    localId: number,
+    fechaApertura: string,
+    fechaCierre: string | null
+  ): CajaPedidoIngreso[] {
+    const nowRow = db.prepare("SELECT datetime('now') as now").get() as { now: string } | undefined;
+    const endBound = fechaCierre || nowRow?.now || new Date().toISOString().replace('T', ' ').slice(0, 19);
+    const minLocalRow = db.prepare('SELECT COALESCE(MIN(id), 1) as min_id FROM locales').get() as {
+      min_id: number;
+    };
+    const isPrimaryLocal = Number(localId) === Number(minLocalRow?.min_id || 1);
+
+    const rows = db
+      .prepare(
+        `SELECT id, tracking_code, serie, correlativo, customer_name, payment_method, status,
+                pago_verificado, total, paid_upfront, created_at
+         FROM orders
+         WHERE estado_sunat NOT IN ('anulada', 'convertida', 'rechazada')
+           AND (
+             pago_verificado = 1
+             OR paid_upfront > 0
+             OR tipocomp IN ('01', '03')
+             OR status IN ('preparando', 'en_transito', 'en_reparto', 'entregado')
+           )
+           AND datetime(created_at) >= datetime(?)
+           AND datetime(created_at) <= datetime(?)
+           AND (
+             pickup_local_id = ?
+             OR (? = 1 AND pickup_local_id IS NULL)
+           )
+         ORDER BY id DESC`
+      )
+      .all(fechaApertura, String(endBound), localId, isPrimaryLocal ? 1 : 0) as Array<
+      Record<string, unknown>
+    >;
+
+    return rows.map((r) => {
+      const total = Number(Number(r.total || 0).toFixed(2));
+      const paidUpfront = Number(Number(r.paid_upfront || 0).toFixed(2));
+      const pagoVerificado = Number(r.pago_verificado || 0) === 1;
+      const status = String(r.status || 'confirmado') as OrderStatus;
+      const montoCaja =
+        pagoVerificado || status === 'entregado'
+          ? total
+          : paidUpfront > 0
+            ? paidUpfront
+            : total;
+      return {
+        id: Number(r.id),
+        trackingCode: String(r.tracking_code || ''),
+        serie: String(r.serie || ''),
+        correlativo: Number(r.correlativo || 0),
+        customerName: String(r.customer_name || ''),
+        paymentMethod: String(r.payment_method || 'contra_entrega'),
+        status,
+        pagoVerificado,
+        total,
+        montoCaja: Number(montoCaja.toFixed(2)),
+        createdAt: String(r.created_at || ''),
+      };
+    });
+  },
+
+  listCajaSesiones(options?: { localIds?: number[] }): CajaSesion[] {
+    const rows = db
+      .prepare(
+        `SELECT cs.*, COALESCE(l.nombre, 'Sede Principal') as local_nombre
+         FROM caja_sesiones cs
+         LEFT JOIN locales l ON l.id = cs.local_id
+         ORDER BY CASE WHEN cs.estado = 'ABIERTA' THEN 0 ELSE 1 END, cs.id DESC
+         LIMIT 100`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const allowedSet =
+      options?.localIds && options.localIds.length > 0 ? new Set(options.localIds) : null;
+
+    const result: CajaSesion[] = [];
+    for (const r of rows) {
+      const localId = Number(r.local_id || 1);
+      if (allowedSet && !allowedSet.has(localId)) continue;
+      const id = Number(r.id);
+      const estado = String(r.estado || 'ABIERTA') === 'CERRADA' ? 'CERRADA' : 'ABIERTA';
+      const montoInicial = Number(Number(r.monto_inicial || 0).toFixed(2));
+
+      if (estado === 'ABIERTA') {
+        const pedidos = this.getCajaPedidosAtendidos(localId, String(r.fecha_apertura), null);
+        const totalIngresosPedidos = Number(
+          pedidos.reduce((acc, p) => acc + p.montoCaja, 0).toFixed(2)
+        );
+        const movSums = db
+          .prepare(
+            `SELECT tipo, COALESCE(SUM(monto), 0) as total
+             FROM caja_movimientos
+             WHERE caja_id = ?
+             GROUP BY tipo`
+          )
+          .all(id) as Array<{ tipo: string; total: number }>;
+        let totalIngresosManuales = 0;
+        let totalEgresos = 0;
+        for (const ms of movSums) {
+          if (ms.tipo === 'INGRESO') totalIngresosManuales = Number(Number(ms.total || 0).toFixed(2));
+          if (ms.tipo === 'EGRESO') totalEgresos = Number(Number(ms.total || 0).toFixed(2));
+        }
+        const montoEsperado = Number(
+          (montoInicial + totalIngresosPedidos + totalIngresosManuales - totalEgresos).toFixed(2)
+        );
+        result.push({
+          id,
+          codigo: String(r.codigo || ''),
+          localId,
+          localNombre: String(r.local_nombre || 'Sede Principal'),
+          usuarioApertura: String(r.usuario_apertura || ''),
+          usuarioCierre: String(r.usuario_cierre || ''),
+          fechaApertura: String(r.fecha_apertura || ''),
+          fechaCierre: null,
+          montoInicial,
+          totalIngresosPedidos,
+          cantidadPedidosAtendidos: pedidos.length,
+          totalIngresosManuales,
+          totalEgresos,
+          montoEsperado,
+          montoCierreReal: null,
+          diferencia: 0,
+          estado: 'ABIERTA',
+          observacionesApertura: String(r.observaciones_apertura || ''),
+          observacionesCierre: String(r.observaciones_cierre || ''),
+          createdAt: String(r.created_at || ''),
+        });
+      } else {
+        result.push({
+          id,
+          codigo: String(r.codigo || ''),
+          localId,
+          localNombre: String(r.local_nombre || 'Sede Principal'),
+          usuarioApertura: String(r.usuario_apertura || ''),
+          usuarioCierre: String(r.usuario_cierre || ''),
+          fechaApertura: String(r.fecha_apertura || ''),
+          fechaCierre: r.fecha_cierre ? String(r.fecha_cierre) : null,
+          montoInicial,
+          totalIngresosPedidos: Number(Number(r.total_ingresos_pedidos || 0).toFixed(2)),
+          cantidadPedidosAtendidos: Number(r.cantidad_pedidos_atendidos || 0),
+          totalIngresosManuales: Number(Number(r.total_ingresos_manuales || 0).toFixed(2)),
+          totalEgresos: Number(Number(r.total_egresos || 0).toFixed(2)),
+          montoEsperado: Number(Number(r.monto_esperado || 0).toFixed(2)),
+          montoCierreReal: r.monto_cierre_real != null ? Number(Number(r.monto_cierre_real).toFixed(2)) : null,
+          diferencia: Number(Number(r.diferencia || 0).toFixed(2)),
+          estado: 'CERRADA',
+          observacionesApertura: String(r.observaciones_apertura || ''),
+          observacionesCierre: String(r.observaciones_cierre || ''),
+          createdAt: String(r.created_at || ''),
+        });
+      }
+    }
+    return result;
+  },
+
+  getCajaSesionDetalle(id: number): CajaSesionDetalle | null {
+    const r = db
+      .prepare(
+        `SELECT cs.*, COALESCE(l.nombre, 'Sede Principal') as local_nombre
+         FROM caja_sesiones cs
+         LEFT JOIN locales l ON l.id = cs.local_id
+         WHERE cs.id = ?`
+      )
+      .get(id) as Record<string, unknown> | undefined;
+    if (!r) return null;
+
+    const localId = Number(r.local_id || 1);
+    const estado = String(r.estado || 'ABIERTA') === 'CERRADA' ? 'CERRADA' : 'ABIERTA';
+    const fechaApertura = String(r.fecha_apertura || '');
+    const fechaCierre = r.fecha_cierre ? String(r.fecha_cierre) : null;
+    const montoInicial = Number(Number(r.monto_inicial || 0).toFixed(2));
+
+    const pedidosAtendidos = this.getCajaPedidosAtendidos(localId, fechaApertura, fechaCierre);
+
+    const movRows = db
+      .prepare(
+        `SELECT * FROM caja_movimientos WHERE caja_id = ? ORDER BY id DESC`
+      )
+      .all(id) as Array<Record<string, unknown>>;
+
+    const movimientos: CajaMovimiento[] = movRows.map((m) => ({
+      id: Number(m.id),
+      cajaId: Number(m.caja_id),
+      tipo: String(m.tipo) === 'INGRESO' ? 'INGRESO' : 'EGRESO',
+      categoriaId: m.categoria_id != null ? Number(m.categoria_id) : null,
+      categoriaNombre: String(m.categoria_nombre || ''),
+      concepto: String(m.concepto || ''),
+      metodoPago: (String(m.metodo_pago || 'efectivo') as CajaMetodoPago),
+      monto: Number(Number(m.monto || 0).toFixed(2)),
+      comprobanteRef: String(m.comprobante_ref || ''),
+      adjuntoUrl: String(m.adjunto_url || ''),
+      adjuntoNombre: String(m.adjunto_nombre || ''),
+      adjuntoTipo: (String(m.adjunto_tipo || '') as CajaAdjuntoTipo),
+      usuarioRegistro: String(m.usuario_registro || ''),
+      createdAt: String(m.created_at || ''),
+    }));
+
+    const liveIngresosPedidos = Number(
+      pedidosAtendidos.reduce((acc, p) => acc + p.montoCaja, 0).toFixed(2)
+    );
+    const liveIngresosManuales = Number(
+      movimientos
+        .filter((m) => m.tipo === 'INGRESO')
+        .reduce((acc, m) => acc + m.monto, 0)
+        .toFixed(2)
+    );
+    const liveEgresos = Number(
+      movimientos
+        .filter((m) => m.tipo === 'EGRESO')
+        .reduce((acc, m) => acc + m.monto, 0)
+        .toFixed(2)
+    );
+
+    const totalIngresosPedidos =
+      estado === 'ABIERTA'
+        ? liveIngresosPedidos
+        : Number(Number(r.total_ingresos_pedidos || liveIngresosPedidos).toFixed(2));
+    const totalIngresosManuales =
+      estado === 'ABIERTA'
+        ? liveIngresosManuales
+        : Number(Number(r.total_ingresos_manuales || liveIngresosManuales).toFixed(2));
+    const totalEgresos =
+      estado === 'ABIERTA'
+        ? liveEgresos
+        : Number(Number(r.total_egresos || liveEgresos).toFixed(2));
+    const montoEsperado =
+      estado === 'ABIERTA'
+        ? Number((montoInicial + totalIngresosPedidos + totalIngresosManuales - totalEgresos).toFixed(2))
+        : Number(Number(r.monto_esperado || 0).toFixed(2));
+    const montoCierreReal =
+      r.monto_cierre_real != null ? Number(Number(r.monto_cierre_real).toFixed(2)) : null;
+    const diferencia =
+      estado === 'CERRADA' ? Number(Number(r.diferencia || 0).toFixed(2)) : 0;
+
+    const mapOrderPaymentToCajaMetodo = (pm: string): CajaMetodoPago => {
+      const low = pm.toLowerCase();
+      if (low === 'yape') return 'yape';
+      if (low === 'plin') return 'plin';
+      if (low === 'visa' || low === 'credito') return 'visa';
+      if (low === 'contra_entrega' || low === 'efectivo') return 'efectivo';
+      if (low === 'transferencia') return 'transferencia';
+      return 'otro';
+    };
+
+    const metodosOrder: CajaMetodoPago[] = ['efectivo', 'yape', 'plin', 'visa', 'transferencia', 'otro'];
+    const resumenMap = new Map<CajaMetodoPago, CajaMetodoResumen>();
+    for (const m of metodosOrder) {
+      resumenMap.set(m, {
+        metodo: m,
+        label: CAJA_METODO_PAGO_LABELS[m],
+        ingresosPedidos: 0,
+        ingresosManuales: 0,
+        egresos: 0,
+        neto: 0,
+      });
+    }
+    for (const p of pedidosAtendidos) {
+      const key = mapOrderPaymentToCajaMetodo(p.paymentMethod);
+      const entry = resumenMap.get(key)!;
+      entry.ingresosPedidos = Number((entry.ingresosPedidos + p.montoCaja).toFixed(2));
+    }
+    for (const mov of movimientos) {
+      const key = resumenMap.has(mov.metodoPago) ? mov.metodoPago : 'otro';
+      const entry = resumenMap.get(key)!;
+      if (mov.tipo === 'INGRESO') {
+        entry.ingresosManuales = Number((entry.ingresosManuales + mov.monto).toFixed(2));
+      } else {
+        entry.egresos = Number((entry.egresos + mov.monto).toFixed(2));
+      }
+    }
+    const resumenMetodos = metodosOrder
+      .map((m) => {
+        const e = resumenMap.get(m)!;
+        e.neto = Number((e.ingresosPedidos + e.ingresosManuales - e.egresos).toFixed(2));
+        return e;
+      })
+      .filter((e) => e.metodo === 'efectivo' || e.ingresosPedidos > 0 || e.ingresosManuales > 0 || e.egresos > 0);
+
+    return {
+      id,
+      codigo: String(r.codigo || ''),
+      localId,
+      localNombre: String(r.local_nombre || 'Sede Principal'),
+      usuarioApertura: String(r.usuario_apertura || ''),
+      usuarioCierre: String(r.usuario_cierre || ''),
+      fechaApertura,
+      fechaCierre,
+      montoInicial,
+      totalIngresosPedidos,
+      cantidadPedidosAtendidos:
+        estado === 'ABIERTA'
+          ? pedidosAtendidos.length
+          : Number(r.cantidad_pedidos_atendidos || pedidosAtendidos.length),
+      totalIngresosManuales,
+      totalEgresos,
+      montoEsperado,
+      montoCierreReal,
+      diferencia,
+      estado,
+      observacionesApertura: String(r.observaciones_apertura || ''),
+      observacionesCierre: String(r.observaciones_cierre || ''),
+      createdAt: String(r.created_at || ''),
+      movimientos,
+      pedidosAtendidos,
+      resumenMetodos,
+    };
+  },
+
+  openCajaSesion(input: {
+    localId: number;
+    montoInicial: number;
+    usuarioApertura: string;
+    observacionesApertura?: string;
+  }): CajaSesionDetalle {
+    const localId = Number(input.localId || 1);
+    const local = db.prepare('SELECT id FROM locales WHERE id = ?').get(localId);
+    if (!local) {
+      throw new Error('Local no encontrado.');
+    }
+    const montoInicial = Number(input.montoInicial);
+    if (!Number.isFinite(montoInicial) || montoInicial < 0) {
+      throw new Error('El monto inicial de apertura debe ser un número mayor o igual a 0.');
+    }
+
+    const tx = db.transaction(() => {
+      const openRow = db
+        .prepare("SELECT id, codigo FROM caja_sesiones WHERE local_id = ? AND estado = 'ABIERTA'")
+        .get(localId) as { id: number; codigo: string } | undefined;
+      if (openRow) {
+        throw new Error(
+          `Este local ya tiene una caja abierta (${openRow.codigo}). Ciérrala antes de abrir un nuevo turno.`
+        );
+      }
+
+      const year = new Date().getFullYear();
+      const countRow = db
+        .prepare('SELECT COUNT(*) as c FROM caja_sesiones WHERE codigo LIKE ?')
+        .get(`CAJ-${year}-%`) as { c: number };
+      const nextNum = Number(countRow?.c || 0) + 1;
+      const codigo = `CAJ-${year}-${String(nextNum).padStart(5, '0')}`;
+      const cleanMonto = Number(montoInicial.toFixed(2));
+
+      const res = db
+        .prepare(
+          `INSERT INTO caja_sesiones (
+            codigo, local_id, usuario_apertura, monto_inicial, monto_esperado,
+            estado, observaciones_apertura
+          ) VALUES (?, ?, ?, ?, ?, 'ABIERTA', ?)`
+        )
+        .run(
+          codigo,
+          localId,
+          (input.usuarioApertura || 'Administrador').trim().slice(0, 80),
+          cleanMonto,
+          cleanMonto,
+          (input.observacionesApertura || '').trim().slice(0, 400)
+        );
+      return Number(res.lastInsertRowid);
+    });
+
+    const newId = tx();
+    return this.getCajaSesionDetalle(newId)!;
+  },
+
+  addCajaMovimiento(input: {
+    cajaId: number;
+    tipo: CajaMovimientoTipo;
+    categoriaId?: number | null;
+    categoriaNombre?: string;
+    concepto: string;
+    metodoPago: CajaMetodoPago;
+    monto: number;
+    comprobanteRef?: string;
+    adjuntoUrl?: string;
+    adjuntoNombre?: string;
+    adjuntoTipo?: CajaAdjuntoTipo;
+    usuarioRegistro: string;
+  }): { movimiento: CajaMovimiento; sesion: CajaSesionDetalle } {
+    const tipo: CajaMovimientoTipo = input.tipo === 'INGRESO' ? 'INGRESO' : 'EGRESO';
+    const concepto = (input.concepto || '').trim().slice(0, 240);
+    if (concepto.length < 2) {
+      throw new Error('Describe brevemente el concepto del movimiento.');
+    }
+    const monto = Number(input.monto);
+    if (!Number.isFinite(monto) || monto <= 0) {
+      throw new Error('El monto del movimiento debe ser mayor a S/ 0.00.');
+    }
+    const validMetodos: CajaMetodoPago[] = ['efectivo', 'yape', 'plin', 'visa', 'transferencia', 'otro'];
+    const metodoPago: CajaMetodoPago = validMetodos.includes(input.metodoPago)
+      ? input.metodoPago
+      : 'efectivo';
+
+    const rawAdjUrl = (input.adjuntoUrl || '').trim();
+    const safeAdjUrl = rawAdjUrl.startsWith('/uploads/caja_') ? rawAdjUrl.slice(0, 260) : '';
+    const safeAdjNombre = safeAdjUrl ? (input.adjuntoNombre || 'adjunto').trim().slice(0, 140) : '';
+    const safeAdjTipo: CajaAdjuntoTipo = safeAdjUrl
+      ? input.adjuntoTipo === 'pdf'
+        ? 'pdf'
+        : 'image'
+      : '';
+
+    const tx = db.transaction(() => {
+      const sesionRow = db
+        .prepare('SELECT id, estado FROM caja_sesiones WHERE id = ?')
+        .get(input.cajaId) as { id: number; estado: string } | undefined;
+      if (!sesionRow) {
+        throw new Error('Sesión de caja no encontrada.');
+      }
+      if (sesionRow.estado !== 'ABIERTA') {
+        throw new Error('No se pueden registrar movimientos en una caja cerrada.');
+      }
+
+      let resolvedCatId: number | null = null;
+      let resolvedCatName = '';
+      if (input.categoriaNombre && input.categoriaNombre.trim().length >= 2) {
+        const createdOrFound = this.createCajaCategoria(tipo, input.categoriaNombre);
+        resolvedCatId = createdOrFound.id;
+        resolvedCatName = createdOrFound.nombre;
+      } else if (input.categoriaId) {
+        const catRow = db
+          .prepare('SELECT id, nombre FROM caja_categorias WHERE id = ? AND tipo = ?')
+          .get(Number(input.categoriaId), tipo) as { id: number; nombre: string } | undefined;
+        if (!catRow) {
+          throw new Error('La categoría seleccionada no es válida para este tipo de movimiento.');
+        }
+        resolvedCatId = Number(catRow.id);
+        resolvedCatName = String(catRow.nombre);
+      } else {
+        throw new Error('Selecciona o crea un tipo de movimiento.');
+      }
+
+      const res = db
+        .prepare(
+          `INSERT INTO caja_movimientos (
+            caja_id, tipo, categoria_id, categoria_nombre, concepto, metodo_pago,
+            monto, comprobante_ref, adjunto_url, adjunto_nombre, adjunto_tipo, usuario_registro
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          input.cajaId,
+          tipo,
+          resolvedCatId,
+          resolvedCatName,
+          concepto,
+          metodoPago,
+          Number(monto.toFixed(2)),
+          (input.comprobanteRef || '').trim().slice(0, 80),
+          safeAdjUrl,
+          safeAdjNombre,
+          safeAdjTipo,
+          (input.usuarioRegistro || 'Administrador').trim().slice(0, 80)
+        );
+      return Number(res.lastInsertRowid);
+    });
+
+    const movId = tx();
+    const sesion = this.getCajaSesionDetalle(input.cajaId)!;
+    const movimiento = sesion.movimientos.find((m) => m.id === movId)!;
+    return { movimiento, sesion };
+  },
+
+  getCajaMovimientoById(movId: number): { id: number; cajaId: number; localId: number; estadoCaja: string; adjuntoUrl: string } | null {
+    const row = db
+      .prepare(
+        `SELECT m.id, m.caja_id, m.adjunto_url, cs.local_id, cs.estado
+         FROM caja_movimientos m
+         JOIN caja_sesiones cs ON cs.id = m.caja_id
+         WHERE m.id = ?`
+      )
+      .get(movId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: Number(row.id),
+      cajaId: Number(row.caja_id),
+      localId: Number(row.local_id),
+      estadoCaja: String(row.estado),
+      adjuntoUrl: String(row.adjunto_url || ''),
+    };
+  },
+
+  deleteCajaMovimiento(movId: number): { deleted: boolean; cajaId: number; adjuntoUrl: string } {
+    const info = this.getCajaMovimientoById(movId);
+    if (!info) {
+      throw new Error('Movimiento de caja no encontrado.');
+    }
+    if (info.estadoCaja !== 'ABIERTA') {
+      throw new Error('No se pueden eliminar movimientos de una caja ya cerrada.');
+    }
+    db.prepare('DELETE FROM caja_movimientos WHERE id = ?').run(movId);
+    return { deleted: true, cajaId: info.cajaId, adjuntoUrl: info.adjuntoUrl };
+  },
+
+  closeCajaSesion(
+    id: number,
+    input: {
+      montoCierreReal: number;
+      usuarioCierre: string;
+      observacionesCierre?: string;
+    }
+  ): CajaSesionDetalle {
+    const montoCierreReal = Number(input.montoCierreReal);
+    if (!Number.isFinite(montoCierreReal) || montoCierreReal < 0) {
+      throw new Error('El monto contado al cierre debe ser un número mayor o igual a 0.');
+    }
+
+    const tx = db.transaction(() => {
+      const detail = this.getCajaSesionDetalle(id);
+      if (!detail) {
+        throw new Error('Sesión de caja no encontrada.');
+      }
+      if (detail.estado !== 'ABIERTA') {
+        throw new Error('Esta sesión de caja ya se encuentra cerrada.');
+      }
+
+      const cleanReal = Number(montoCierreReal.toFixed(2));
+      const montoEsperado = Number(
+        (
+          detail.montoInicial +
+          detail.totalIngresosPedidos +
+          detail.totalIngresosManuales -
+          detail.totalEgresos
+        ).toFixed(2)
+      );
+      const diferencia = Number((cleanReal - montoEsperado).toFixed(2));
+
+      db.prepare(
+        `UPDATE caja_sesiones
+         SET usuario_cierre = ?,
+             fecha_cierre = datetime('now'),
+             total_ingresos_pedidos = ?,
+             cantidad_pedidos_atendidos = ?,
+             total_ingresos_manuales = ?,
+             total_egresos = ?,
+             monto_esperado = ?,
+             monto_cierre_real = ?,
+             diferencia = ?,
+             estado = 'CERRADA',
+             observaciones_cierre = ?
+         WHERE id = ?`
+      ).run(
+        (input.usuarioCierre || 'Administrador').trim().slice(0, 80),
+        detail.totalIngresosPedidos,
+        detail.cantidadPedidosAtendidos,
+        detail.totalIngresosManuales,
+        detail.totalEgresos,
+        montoEsperado,
+        cleanReal,
+        diferencia,
+        (input.observacionesCierre || '').trim().slice(0, 400),
+        id
+      );
+    });
+
+    tx();
+    return this.getCajaSesionDetalle(id)!;
   },
 };

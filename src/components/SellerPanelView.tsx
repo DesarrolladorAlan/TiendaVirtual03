@@ -34,6 +34,7 @@ import {
   Truck,
   Upload,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -68,6 +69,7 @@ import { SunatGuiasNotasTab } from './SunatGuiasNotasTab';
 import { ErpModulesTabs, type ErpSectionId } from './ErpModulesTabs';
 import { AnalyticsDashboardTab } from './AnalyticsDashboardTab';
 import { ReclamacionesAdminTab } from './ReclamacionesAdminTab';
+import { CashRegisterTab } from './CashRegisterTab';
 
 interface SellerPanelViewProps {
   adminToken: string | null;
@@ -126,6 +128,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [userRole, setUserRole] = useState<UserRole | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<number | null>(null);
   const [userDisplayName, setUserDisplayName] = useState('');
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
@@ -234,7 +237,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       }
       if (bootRes.ok) {
         const boot = (await bootRes.json()) as {
-          me?: { role: UserRole; displayName?: string };
+          me?: { role: UserRole; userId?: number; displayName?: string };
           orders?: Order[];
           stats?: StoreStats;
           emisor?: EmisorConfig;
@@ -248,6 +251,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
         };
         const resolvedRole: UserRole = boot.me?.role || 'vendedor';
         setUserRole(resolvedRole);
+        setCurrentUserId(typeof boot.me?.userId === 'number' ? boot.me.userId : null);
         setUserDisplayName(boot.me?.displayName || resolvedRole);
         if (Array.isArray(boot.orders)) {
           setOrders(boot.orders);
@@ -263,7 +267,11 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
         if (Array.isArray(boot.products)) setAdminProducts(boot.products);
         if (boot.paymentMethods) setPaymentMethodsConfig(boot.paymentMethods);
         if (resolvedRole !== 'superadmin') {
-          setActiveTab((prev) => (prev === 'hostinger' ? 'pedidos' : prev));
+          setActiveTab((prev) =>
+            prev === 'hostinger' || (resolvedRole === 'vendedor' && prev === 'usuarios')
+              ? 'pedidos'
+              : prev
+          );
           setGuiasSubMode((prev) => (prev === 'emisor' ? 'guia' : prev));
         }
         return;
@@ -274,13 +282,19 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       if (meRes.status === 401) {
         onAdminTokenChange(null);
         setUserRole(null);
+        setCurrentUserId(null);
         return;
       }
       let resolvedRole: UserRole = 'vendedor';
       if (meRes.ok) {
-        const me = (await meRes.json()) as { role: UserRole; displayName?: string };
+        const me = (await meRes.json()) as {
+          role: UserRole;
+          userId?: number;
+          displayName?: string;
+        };
         resolvedRole = me.role;
         setUserRole(me.role);
+        setCurrentUserId(typeof me.userId === 'number' ? me.userId : null);
         setUserDisplayName(me.displayName || me.role);
       }
 
@@ -323,7 +337,11 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       if (ncRes.ok) setNotasCredito((await ncRes.json()) as NotaCredito[]);
 
       if (resolvedRole !== 'superadmin') {
-        setActiveTab((prev) => (prev === 'hostinger' ? 'pedidos' : prev));
+        setActiveTab((prev) =>
+          prev === 'hostinger' || (resolvedRole === 'vendedor' && prev === 'usuarios')
+            ? 'pedidos'
+            : prev
+        );
         setGuiasSubMode((prev) => (prev === 'emisor' ? 'guia' : prev));
       }
     } catch {
@@ -397,7 +415,11 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       setUsernameInput('');
       setAuthStatus((prev) => ({ ...prev, needsSetup: false }));
       if (data.role) setUserRole(data.role as UserRole);
+      if (typeof data.userId === 'number') setCurrentUserId(data.userId);
+      else setCurrentUserId(null);
       if (data.displayName) setUserDisplayName(String(data.displayName));
+      setActiveTab('pedidos');
+      setGuiasSubMode('guia');
       onAdminTokenChange(data.token);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Error de autenticación.');
@@ -414,8 +436,11 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       }).catch(() => {});
     }
     setUserRole(null);
+    setCurrentUserId(null);
     setUserDisplayName('');
     setAdminProducts([]);
+    setActiveTab('pedidos');
+    setGuiasSubMode('guia');
     onAdminTokenChange(null);
   };
 
@@ -976,6 +1001,11 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
       group: 'Facturación y Ventas',
       items: [
         {
+          id: 'caja',
+          label: 'Apertura y Cierre de Caja',
+          icon: <Wallet className="w-4 h-4 shrink-0" />,
+        },
+        {
           id: 'pedidos',
           label: 'Pedidos Web y Ventas',
           badge: orders.length,
@@ -1087,11 +1117,15 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
     {
       group: 'Administración',
       items: [
-        {
-          id: 'usuarios',
-          label: 'Usuarios y Roles',
-          icon: <Users className="w-4 h-4 shrink-0" />,
-        },
+        ...(userRole === 'superadmin' || userRole === 'admin'
+          ? [
+              {
+                id: 'usuarios' as ErpSectionId,
+                label: 'Usuarios y Roles',
+                icon: <Users className="w-4 h-4 shrink-0" />,
+              },
+            ]
+          : []),
         {
           id: 'formas_pago',
           label: 'Formas de Pago',
@@ -1142,6 +1176,15 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
     .filter((g) => g.items.length > 0);
 
   const selectMenuItem = (id: ErpSectionId, subMode?: 'guia' | 'nc' | 'emisor') => {
+    if (subMode === 'emisor' && !isSuperAdmin) {
+      return;
+    }
+    if (id === 'hostinger' && !isSuperAdmin) {
+      return;
+    }
+    if (id === 'usuarios' && userRole !== 'superadmin' && userRole !== 'admin') {
+      return;
+    }
     setActiveTab(id);
     if (subMode) {
       setGuiasSubMode(subMode);
@@ -1149,16 +1192,19 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
     setMobileMenuOpen(false);
   };
 
+  const effectiveGuiasSubMode: 'guia' | 'nc' | 'emisor' =
+    !isSuperAdmin && guiasSubMode === 'emisor' ? 'guia' : guiasSubMode;
+
   const activeItemLabel =
     menuGroups
       .flatMap((g) => g.items)
-      .find((i) => i.id === activeTab && (!i.subMode || i.subMode === guiasSubMode))?.label ||
-    'Panel ERP SUNAT';
+      .find((i) => i.id === activeTab && (!i.subMode || i.subMode === effectiveGuiasSubMode))
+      ?.label || 'Panel ERP SUNAT';
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-8 print:p-0 print:max-w-none">
       {/* Seller Panel Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200 print:hidden">
         <div>
           <p className="text-xs font-medium text-[#1D4ED8]">
             Sistema ERP, Inventario y Facturación Electrónica SUNAT
@@ -1189,10 +1235,10 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
         </div>
       </div>
 
-      <div className="mt-7 grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
+      <div className="mt-7 grid grid-cols-1 lg:grid-cols-12 gap-7 items-start print:mt-0 print:block">
         {/* Left Sidebar Menu (Full ERP Options like index.php) */}
         <aside
-          className={`lg:col-span-3 xl:col-span-3 bg-slate-900 text-slate-100 rounded-2xl p-4 space-y-4 lg:sticky lg:top-24 ${
+          className={`lg:col-span-3 xl:col-span-3 bg-slate-900 text-slate-100 rounded-2xl p-4 space-y-4 lg:sticky lg:top-24 print:hidden ${
             mobileMenuOpen ? 'block' : 'hidden lg:block'
           }`}
         >
@@ -2146,7 +2192,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
           products={catalogProducts}
           guias={guias}
           notasCredito={notasCredito}
-          initialSubMode={guiasSubMode}
+          initialSubMode={effectiveGuiasSubMode}
           canEditEmisor={isSuperAdmin}
           prefillGuiaOrder={prefillGuiaOrder}
           prefillNcOrder={prefillNcOrder}
@@ -2403,8 +2449,18 @@ CREATE TABLE IF NOT EXISTS tienda_tracking (
         />
       )}
 
+      {activeTab === 'caja' && (
+        <CashRegisterTab
+          adminToken={adminToken}
+          locales={locales}
+          emisor={emisor}
+          onFeedback={(msg) => setFeedbackMsg(msg)}
+        />
+      )}
+
       {/* ERP Operational Modules (Proforma POS, Pagos, Créditos, Compras, Stock, Kardex, Locales, Traslados, Directorio, Usuarios) */}
       {activeTab !== 'indicadores' &&
+        activeTab !== 'caja' &&
         activeTab !== 'productos' &&
         activeTab !== 'pedidos' &&
         activeTab !== 'guias_notas' &&
@@ -2415,6 +2471,7 @@ CREATE TABLE IF NOT EXISTS tienda_tracking (
             section={activeTab}
             adminToken={adminToken}
             currentUserRole={userRole || 'vendedor'}
+            currentUserId={currentUserId}
             products={catalogProducts}
             orders={orders}
             locales={locales}

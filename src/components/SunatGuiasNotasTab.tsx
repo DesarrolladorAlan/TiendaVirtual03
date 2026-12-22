@@ -77,6 +77,9 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
     setSubMode(initialSubMode === 'emisor' && !canEditEmisor ? 'guia' : initialSubMode);
   }, [initialSubMode, canEditEmisor]);
 
+  const effectiveSubMode: 'guia' | 'nc' | 'emisor' =
+    !canEditEmisor && subMode === 'emisor' ? 'guia' : subMode;
+
   // --- Guía de Remisión (09) State ---
   const todayStr = new Date().toISOString().slice(0, 10);
   const greSeries = series.filter((s) => s.tipocomp === '09');
@@ -529,7 +532,7 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
             type="button"
             onClick={() => setSubMode('guia')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-              subMode === 'guia' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              effectiveSubMode === 'guia' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
             <Truck className="w-3.5 h-3.5 text-[#1D4ED8]" />
@@ -539,7 +542,7 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
             type="button"
             onClick={() => setSubMode('nc')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-              subMode === 'nc' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              effectiveSubMode === 'nc' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
             <RotateCcw className="w-3.5 h-3.5 text-rose-600" />
@@ -550,7 +553,9 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
               type="button"
               onClick={() => setSubMode('emisor')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                subMode === 'emisor' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                effectiveSubMode === 'emisor'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600'
               }`}
             >
               <Building2 className="w-3.5 h-3.5 text-slate-700" />
@@ -566,7 +571,7 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
       </div>
 
       {/* SUBMODE 1: Guía de Remisión Electrónica (09) */}
-      {subMode === 'guia' && (
+      {effectiveSubMode === 'guia' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
           <form
             onSubmit={handleSubmitGuia}
@@ -1063,7 +1068,7 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
       )}
 
       {/* SUBMODE 2: Nota de Crédito Electrónica (07) */}
-      {subMode === 'nc' && (
+      {effectiveSubMode === 'nc' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
           <form
             onSubmit={handleSubmitNc}
@@ -1221,7 +1226,7 @@ export const SunatGuiasNotasTab: React.FC<SunatGuiasNotasTabProps> = ({
       )}
 
       {/* SUBMODE 3: Emisor SUNAT Config */}
-      {subMode === 'emisor' && canEditEmisor && (
+      {effectiveSubMode === 'emisor' && canEditEmisor && (
         <form
           onSubmit={handleSaveEmisor}
           className="max-w-2xl bg-white border border-slate-200 rounded-2xl p-6 space-y-4"

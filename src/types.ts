@@ -652,6 +652,94 @@ export interface UsuarioErp {
   createdAt: string;
 }
 
+export type CajaMovimientoTipo = 'INGRESO' | 'EGRESO';
+export type CajaMetodoPago = 'efectivo' | 'yape' | 'plin' | 'visa' | 'transferencia' | 'otro';
+export type CajaAdjuntoTipo = 'image' | 'pdf' | '';
+
+export const CAJA_METODO_PAGO_LABELS: Record<CajaMetodoPago, string> = {
+  efectivo: 'Efectivo',
+  yape: 'Yape',
+  plin: 'Plin',
+  visa: 'Tarjeta (Visa / Crédito)',
+  transferencia: 'Transferencia Bancaria',
+  otro: 'Otro',
+};
+
+export interface CajaCategoria {
+  id: number;
+  tipo: CajaMovimientoTipo;
+  nombre: string;
+}
+
+export interface CajaMovimiento {
+  id: number;
+  cajaId: number;
+  tipo: CajaMovimientoTipo;
+  categoriaId: number | null;
+  categoriaNombre: string;
+  concepto: string;
+  metodoPago: CajaMetodoPago;
+  monto: number;
+  comprobanteRef: string;
+  adjuntoUrl: string;
+  adjuntoNombre: string;
+  adjuntoTipo: CajaAdjuntoTipo;
+  usuarioRegistro: string;
+  createdAt: string;
+}
+
+export interface CajaPedidoIngreso {
+  id: number;
+  trackingCode: string;
+  serie: string;
+  correlativo: number;
+  customerName: string;
+  paymentMethod: string;
+  status: OrderStatus;
+  pagoVerificado: boolean;
+  total: number;
+  montoCaja: number;
+  createdAt: string;
+}
+
+export interface CajaMetodoResumen {
+  metodo: CajaMetodoPago;
+  label: string;
+  ingresosPedidos: number;
+  ingresosManuales: number;
+  egresos: number;
+  neto: number;
+}
+
+export interface CajaSesion {
+  id: number;
+  codigo: string;
+  localId: number;
+  localNombre: string;
+  usuarioApertura: string;
+  usuarioCierre: string;
+  fechaApertura: string;
+  fechaCierre: string | null;
+  montoInicial: number;
+  totalIngresosPedidos: number;
+  cantidadPedidosAtendidos: number;
+  totalIngresosManuales: number;
+  totalEgresos: number;
+  montoEsperado: number;
+  montoCierreReal: number | null;
+  diferencia: number;
+  estado: 'ABIERTA' | 'CERRADA';
+  observacionesApertura: string;
+  observacionesCierre: string;
+  createdAt: string;
+}
+
+export interface CajaSesionDetalle extends CajaSesion {
+  movimientos: CajaMovimiento[];
+  pedidosAtendidos: CajaPedidoIngreso[];
+  resumenMetodos: CajaMetodoResumen[];
+}
+
 export const ORDER_STATUS_META: Record<
   OrderStatus,
   { label: string; shortLabel: string; progress: number; defaultTitle: string; defaultLocation: string }
