@@ -147,9 +147,12 @@ interface MysqlEnvConfig {
 
 function readMysqlConfig(): MysqlEnvConfig {
   const driver = (process.env.DB_DRIVER || 'auto').trim().toLowerCase();
-  const rawHost = (process.env.DB_HOST || '').trim();
+  const cleanedHost = (process.env.DB_HOST || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '');
   // On Hostinger Linux, "localhost" often resolves to IPv6 ::1 while MariaDB listens on IPv4 127.0.0.1
-  const host = rawHost.toLowerCase() === 'localhost' ? '127.0.0.1' : rawHost;
+  const host = cleanedHost.toLowerCase() === 'localhost' ? '127.0.0.1' : cleanedHost;
   const portRaw = Number(process.env.DB_PORT || 3306);
   const port = Number.isInteger(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 3306;
   const database = (process.env.DB_NAME || '').trim();
@@ -280,6 +283,17 @@ class MysqlPersistenceManager {
           ? { rejectUnauthorized: this.config.sslRejectUnauthorized }
           : undefined,
       });
+      // Prevent unhandled EventEmitter 'error' crashes when Hostinger closes idle MySQL sockets
+      const poolEmitter = this.pool as unknown as {
+        on?: (event: string, listener: (err: unknown) => void) => void;
+      };
+      if (typeof poolEmitter.on === 'function') {
+        poolEmitter.on('error', (poolErr) => {
+          this.connected = false;
+          this.lastError = sanitizeMysqlError(poolErr);
+          console.warn('MySQL pool connection warning:', this.lastError);
+        });
+      }
     }
 
     try {
@@ -340,13 +354,17 @@ class MysqlPersistenceManager {
       return;
     }
 
+    const guard = { aborted: false };
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     const timeoutPromise = new Promise<'timeout'>((resolve) => {
-      timeoutHandle = setTimeout(() => resolve('timeout'), STARTUP_RESTORE_TIMEOUT_MS);
+      timeoutHandle = setTimeout(() => {
+        guard.aborted = true;
+        resolve('timeout');
+      }, STARTUP_RESTORE_TIMEOUT_MS);
     });
 
     const outcome = await Promise.race([
-      this.performRestoreInternal().then(() => 'done' as const),
+      this.performRestoreInternal(guard).then(() => 'done' as const),
       timeoutPromise,
     ]);
 
@@ -367,10 +385,12 @@ class MysqlPersistenceManager {
     }
   }
 
-  async performRestoreInternal(): Promise<void> {
+  async performRestoreInternal(guard: { aborted: boolean }): Promise<void> {
     const ready = await this.ensurePoolAndSchema();
-    if (!ready || !this.pool) {
-      console.warn('Starting with local SQLite fallback because Hostinger MySQL is currently unreachable.');
+    if (guard.aborted || !ready || !this.pool) {
+      if (!guard.aborted) {
+        console.warn('Starting with local SQLite fallback because Hostinger MySQL is currently unreachable.');
+      }
       return;
     }
 
@@ -382,6 +402,7 @@ class MysqlPersistenceManager {
         'SELECT checksum, total_bytes, chunk_count, updated_at FROM mercova_db_meta WHERE id = ? LIMIT 1',
         ['primary']
       );
+      if (guard.aborted || !this.pool) return;
 
       if (metaRows.length > 0) {
         const meta = metaRows[0];
@@ -393,6 +414,7 @@ class MysqlPersistenceManager {
           const [chunkRows] = await this.pool.query<RowDataPacket[]>(
             'SELECT chunk_index, data FROM mercova_db_chunks ORDER BY chunk_index ASC'
           );
+          if (guard.aborted) return;
 
           if (chunkRows.length === expectedChunks) {
             const buffers = chunkRows.map((row) =>
@@ -406,6 +428,7 @@ class MysqlPersistenceManager {
                 SQLITE_HEADER_MAGIC;
 
             if (
+              !guard.aborted &&
               headerOk &&
               fullDbBuffer.length === expectedBytes &&
               actualChecksum === expectedChecksum
@@ -434,7 +457,7 @@ class MysqlPersistenceManager {
                   fullDbBuffer.length / 1024
                 ).toFixed(1)} KB, ${expectedChunks} chunk(s)).`
               );
-            } else {
+            } else if (!guard.aborted) {
               console.warn(
                 'Hostinger MySQL snapshot checksum/header mismatch; skipping restore to protect local DB.'
               );
@@ -443,10 +466,13 @@ class MysqlPersistenceManager {
         }
       }
 
+      if (guard.aborted || !this.pool) return;
+
       // 2. Restore uploaded files (QR Yape/Plin, logos, product photos, proofs, Caja PDFs, SUNAT certs)
       const [fileRows] = await this.pool.query<RowDataPacket[]>(
         'SELECT filename, category, data FROM mercova_uploaded_files'
       );
+      if (guard.aborted) return;
 
       const remoteFileSet = new Set<string>();
       let restoredFiles = 0;

@@ -7,14 +7,8 @@ import multer from 'multer';
 import path from 'path';
 import zlib from 'zlib';
 import { WebSocket, WebSocketServer } from 'ws';
-import {
-  CERTS_DIR,
-  DB_PATH,
-  UPLOADS_DIR,
-  checkpointDatabase,
-  storeDb,
-} from './server/db.ts';
-import { mysqlPersistence } from './server/mysqlPersistence.ts';
+import type * as DbModule from './server/db.ts';
+import { mysqlPersistence, resolveStoragePaths } from './server/mysqlPersistence.ts';
 import { padCorrelativo } from './server/sunat.ts';
 import {
   ORDER_STATUS_META,
@@ -34,11 +28,26 @@ import {
   type UserRole,
 } from './src/types.ts';
 
+// Register global error guards immediately so no async driver error can crash the worker with 503
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception:', err);
+});
+
 const ROOT_DIR = import.meta.dirname || process.cwd();
 dotenv.config({ path: path.resolve(ROOT_DIR, '.env') });
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
+
+const initialPaths = resolveStoragePaths();
+let CERTS_DIR = initialPaths.CERTS_DIR;
+let DB_PATH = initialPaths.DB_PATH;
+let UPLOADS_DIR = initialPaths.UPLOADS_DIR;
+let checkpointDatabase: () => void = () => {};
+let storeDb!: typeof DbModule.storeDb;
 
 // Ephemeral in-memory admin sessions (server-authoritative Bearer tokens)
 interface ActiveSession {
@@ -354,7 +363,100 @@ async function startServer(): Promise<void> {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
-  app.use(express.json({ limit: '1mb' }));
+
+  let bootReady = false;
+  let bootStage = 'starting';
+  let bootError: string | null = null;
+  let bootPromise: Promise<void> | null = null;
+
+  // Instant health endpoint (responds immediately even during DB/MySQL warm-up; exposes zero secrets)
+  app.get('/api/health', (_req, res) => {
+    const p = mysqlPersistence.getStatus();
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(bootError ? 500 : 200).json({
+      ok: !bootError,
+      ready: bootReady,
+      stage: bootStage,
+      runtime: typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined' ? 'bun' : 'node',
+      nodeVersion: process.version,
+      uptimeSec: Math.round(process.uptime()),
+      persistence: {
+        configured: p.configured,
+        connected: p.connected,
+        driver: p.driver,
+        restoredFromMysql: p.restoredFromMysql,
+        lastSyncAt: p.lastSyncAt,
+        syncedFilesCount: p.syncedFilesCount,
+        hasError: Boolean(p.lastError),
+      },
+      error: bootError,
+    });
+  });
+
+  // Hold incoming non-health requests briefly until async DB/routes initialization finishes
+  app.use(async (_req, res, next) => {
+    if (!bootReady && bootPromise) {
+      try {
+        await bootPromise;
+      } catch {
+        // Boot error captured in bootError below
+      }
+    }
+    if (bootError) {
+      res.status(500).json({
+        ok: false,
+        error: 'Error al inicializar el servidor.',
+        stage: bootStage,
+        detail: bootError,
+      });
+      return;
+    }
+    next();
+  });
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  // Bind HTTP port IMMEDIATELY so Hostinger LiteSpeed never fails with 503 during cold start
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Mercova server listening on http://0.0.0.0:${PORT}`);
+  });
+
+  let shuttingDown = false;
+  const handleShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, flushing persistence before exit...`);
+    try {
+      await mysqlPersistence.flushAndClose(checkpointDatabase);
+    } catch (err) {
+      console.error('Error flushing MySQL persistence on shutdown:', err);
+    }
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 4000).unref();
+  };
+
+  process.on('SIGTERM', () => {
+    void handleShutdown('SIGTERM');
+  });
+  process.on('SIGINT', () => {
+    void handleShutdown('SIGINT');
+  });
+
+  bootPromise = (async () => {
+    try {
+      bootStage = 'loading_database';
+      const dbMod = await import('./server/db.ts');
+      storeDb = dbMod.storeDb;
+      CERTS_DIR = dbMod.CERTS_DIR;
+      DB_PATH = dbMod.DB_PATH;
+      UPLOADS_DIR = dbMod.UPLOADS_DIR;
+      checkpointDatabase = dbMod.checkpointDatabase;
+
+      bootStage = 'mounting_routes';
+      app.use(express.json({ limit: '1mb' }));
 
   // Write-through sync to Hostinger MySQL after any successful mutating API request
   app.use('/api', (req, res, next) => {
@@ -394,9 +496,6 @@ async function startServer(): Promise<void> {
       res.status(404).end();
     }
   });
-
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
 
   const broadcastEvent = (
     event: string,
@@ -2937,41 +3036,16 @@ async function startServer(): Promise<void> {
     });
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Mercova server listening on http://0.0.0.0:${PORT}`);
-  });
-
-  let shuttingDown = false;
-  const handleShutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log(`Received ${signal}, flushing persistence before exit...`);
-    try {
-      await mysqlPersistence.flushAndClose(checkpointDatabase);
+      bootStage = 'ready';
+      bootReady = true;
     } catch (err) {
-      console.error('Error flushing MySQL persistence on shutdown:', err);
+      bootError = err instanceof Error ? err.message.slice(0, 240) : 'Error interno de inicialización.';
+      console.error(`Mercova boot failed at stage "${bootStage}":`, err);
     }
-    server.close(() => {
-      process.exit(0);
-    });
-    setTimeout(() => process.exit(0), 4000).unref();
-  };
+  })();
 
-  process.on('SIGTERM', () => {
-    void handleShutdown('SIGTERM');
-  });
-  process.on('SIGINT', () => {
-    void handleShutdown('SIGINT');
-  });
+  await bootPromise;
 }
-
-process.on('unhandledRejection', (reason) => {
-  console.error('Unhandled promise rejection:', reason);
-});
-
-process.on('uncaughtException', (err) => {
-  console.error('Uncaught exception:', err);
-});
 
 startServer().catch((err) => {
   console.error('Failed to start Mercova server:', err);
