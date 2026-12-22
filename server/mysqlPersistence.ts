@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import fs from 'fs';
-import mysql, { type Pool, type RowDataPacket } from 'mysql2/promise';
+import type { Pool, RowDataPacket } from 'mysql2/promise';
 import os from 'os';
 import path from 'path';
 
@@ -37,22 +37,21 @@ export interface PersistenceStatus {
 }
 
 const CHUNK_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB per chunk (safe for shared MySQL max_allowed_packet)
+const STARTUP_RESTORE_TIMEOUT_MS = 2500; // Hard cap so Hostinger LiteSpeed never times out with 503
+const MYSQL_CONNECT_TIMEOUT_MS = 2000;
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
 const SQLITE_HEADER_MAGIC = 'SQLite format 3\0';
 
 function ensureWritableDir(preferredDir: string, fallbackName: string, mode?: number): string {
-  const candidates = [preferredDir];
-  for (const candidate of candidates) {
-    try {
-      const resolved = path.resolve(candidate);
-      if (!fs.existsSync(resolved)) {
-        fs.mkdirSync(resolved, mode ? { recursive: true, mode } : { recursive: true });
-      }
-      fs.accessSync(resolved, fs.constants.W_OK);
-      return resolved;
-    } catch (err) {
-      console.warn(`Storage directory "${candidate}" not writable, falling back to temp dir:`, err);
+  try {
+    const resolved = path.resolve(preferredDir);
+    if (!fs.existsSync(resolved)) {
+      fs.mkdirSync(resolved, mode ? { recursive: true, mode } : { recursive: true });
     }
+    fs.accessSync(resolved, fs.constants.W_OK);
+    return resolved;
+  } catch (err) {
+    console.warn(`Storage directory "${preferredDir}" not writable, falling back to temp dir:`, err);
   }
   const fallback = path.join(os.tmpdir(), fallbackName);
   fs.mkdirSync(fallback, mode ? { recursive: true, mode } : { recursive: true });
@@ -65,7 +64,10 @@ export function resolveStoragePaths(): StoragePaths {
   if (cachedPaths) return cachedPaths;
 
   const envDataDir = (process.env.DATA_DIR || '').trim();
-  const preferredDataDir = envDataDir ? path.resolve(envDataDir) : path.resolve(PROJECT_ROOT, 'data');
+  // Resolve relative env paths (e.g. "./data") against PROJECT_ROOT so cwd differences on Hostinger never break paths
+  const preferredDataDir = envDataDir
+    ? path.resolve(PROJECT_ROOT, envDataDir)
+    : path.resolve(PROJECT_ROOT, 'data');
   const DATA_DIR = ensureWritableDir(preferredDataDir, 'mercova-data');
   const DB_PATH = path.join(DATA_DIR, 'mercova.db');
 
@@ -73,7 +75,7 @@ export function resolveStoragePaths(): StoragePaths {
 
   const envUploadsDir = (process.env.UPLOADS_DIR || '').trim();
   const preferredUploadsDir = envUploadsDir
-    ? path.resolve(envUploadsDir)
+    ? path.resolve(PROJECT_ROOT, envUploadsDir)
     : path.resolve(PROJECT_ROOT, 'uploads');
   const UPLOADS_DIR = ensureWritableDir(preferredUploadsDir, 'mercova-uploads');
 
@@ -126,12 +128,10 @@ function guessMimeFromFilename(filename: string): string {
 
 function sanitizeMysqlError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || 'Error de conexión MySQL');
-  // Never leak credentials or sensitive strings in status messages
-  const cleaned = raw
+  return raw
     .replace(/password\s*[:=]\s*[^\s,;)]+/gi, 'password=***')
     .replace(/using password:\s*(YES|NO)/gi, 'con credenciales configuradas')
     .slice(0, 220);
-  return cleaned;
 }
 
 interface MysqlEnvConfig {
@@ -147,7 +147,9 @@ interface MysqlEnvConfig {
 
 function readMysqlConfig(): MysqlEnvConfig {
   const driver = (process.env.DB_DRIVER || 'auto').trim().toLowerCase();
-  const host = (process.env.DB_HOST || '').trim();
+  const rawHost = (process.env.DB_HOST || '').trim();
+  // On Hostinger Linux, "localhost" often resolves to IPv6 ::1 while MariaDB listens on IPv4 127.0.0.1
+  const host = rawHost.toLowerCase() === 'localhost' ? '127.0.0.1' : rawHost;
   const portRaw = Number(process.env.DB_PORT || 3306);
   const port = Number.isInteger(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 3306;
   const database = (process.env.DB_NAME || '').trim();
@@ -175,35 +177,62 @@ function readMysqlConfig(): MysqlEnvConfig {
   };
 }
 
+interface MysqlDriverModule {
+  createPool: (config: Record<string, unknown>) => Pool;
+}
+
+let cachedMysqlDriver: MysqlDriverModule | null = null;
+
+async function loadMysqlDriver(): Promise<MysqlDriverModule | null> {
+  if (cachedMysqlDriver) return cachedMysqlDriver;
+  try {
+    const mod = (await import('mysql2/promise')) as {
+      default?: MysqlDriverModule;
+      createPool?: MysqlDriverModule['createPool'];
+    };
+    const resolved =
+      typeof mod.createPool === 'function'
+        ? (mod as MysqlDriverModule)
+        : mod.default && typeof mod.default.createPool === 'function'
+          ? mod.default
+          : null;
+    cachedMysqlDriver = resolved;
+    return resolved;
+  } catch (err) {
+    console.warn('mysql2/promise driver unavailable, continuing with local SQLite:', err);
+    return null;
+  }
+}
+
 class MysqlPersistenceManager {
-  private pool: Pool | null = null;
-  private config: MysqlEnvConfig = readMysqlConfig();
-  private connected = false;
-  private restoredFromMysql = false;
-  private lastSyncedChecksum: string | null = null;
-  private lastSyncAt: string | null = null;
-  private lastSyncBytes = 0;
-  private syncedFilesCount = 0;
-  private lastError: string | null = null;
+  pool: Pool | null = null;
+  config: MysqlEnvConfig = readMysqlConfig();
+  connected = false;
+  restoredFromMysql = false;
+  lastSyncedChecksum: string | null = null;
+  lastSyncAt: string | null = null;
+  lastSyncBytes = 0;
+  syncedFilesCount = 0;
+  lastError: string | null = null;
 
-  private syncInFlight: Promise<boolean> | null = null;
-  private syncQueued = false;
-  private queuedCheckpointFn: (() => void) | null = null;
-  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  syncInFlight: Promise<boolean> | null = null;
+  syncQueued = false;
+  queuedCheckpointFn: (() => void) | null = null;
+  debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  public isConfigured(): boolean {
+  isConfigured(): boolean {
     return this.config.enabled;
   }
 
-  public isConnected(): boolean {
+  isConnected(): boolean {
     return this.connected && this.pool !== null;
   }
 
-  public hasRestoredSnapshot(): boolean {
+  hasRestoredSnapshot(): boolean {
     return this.restoredFromMysql;
   }
 
-  public getStatus(): PersistenceStatus {
+  getStatus(): PersistenceStatus {
     const hostLabel = this.config.enabled
       ? `${this.config.host}:${this.config.port}`
       : '';
@@ -221,24 +250,31 @@ class MysqlPersistenceManager {
     };
   }
 
-  private async ensurePoolAndSchema(): Promise<boolean> {
+  async ensurePoolAndSchema(): Promise<boolean> {
     this.config = readMysqlConfig();
     if (!this.config.enabled) {
       this.connected = false;
       return false;
     }
 
+    const driver = await loadMysqlDriver();
+    if (!driver) {
+      this.connected = false;
+      this.lastError = 'El controlador mysql2 no está disponible en este entorno.';
+      return false;
+    }
+
     if (!this.pool) {
-      this.pool = mysql.createPool({
+      this.pool = driver.createPool({
         host: this.config.host,
         port: this.config.port,
         database: this.config.database,
         user: this.config.user,
         password: this.config.password,
         waitForConnections: true,
-        connectionLimit: 5,
+        connectionLimit: 4,
         queueLimit: 20,
-        connectTimeout: 8000,
+        connectTimeout: MYSQL_CONNECT_TIMEOUT_MS,
         enableKeepAlive: true,
         ssl: this.config.useSsl
           ? { rejectUnauthorized: this.config.sslRejectUnauthorized }
@@ -297,14 +333,41 @@ class MysqlPersistenceManager {
 
   /**
    * Called BEFORE SQLite opens DB_PATH.
-   * Restores the persisted SQLite database snapshot and uploaded files (QR, logos, proofs, Caja PDFs, SUNAT certs)
-   * from Hostinger MySQL so GitHub deploys & restarts never wipe data.
+   * Protected by a strict startup deadline so Hostinger LiteSpeed never returns 503 if MySQL is slow/unreachable.
    */
-  public async initAndRestore(): Promise<void> {
+  async initAndRestore(): Promise<void> {
     if (!this.config.enabled) {
       return;
     }
 
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<'timeout'>((resolve) => {
+      timeoutHandle = setTimeout(() => resolve('timeout'), STARTUP_RESTORE_TIMEOUT_MS);
+    });
+
+    const outcome = await Promise.race([
+      this.performRestoreInternal().then(() => 'done' as const),
+      timeoutPromise,
+    ]);
+
+    if (timeoutHandle) {
+      clearTimeout(timeoutHandle);
+    }
+
+    if (outcome === 'timeout') {
+      this.lastError =
+        'Tiempo de espera agotado al conectar con MySQL durante el arranque. Verifica DB_HOST, DB_NAME, DB_USER y DB_PASSWORD en Hostinger.';
+      console.warn('Hostinger MySQL startup restore timed out; continuing immediately with local SQLite.');
+      if (this.pool) {
+        const stalePool = this.pool;
+        this.pool = null;
+        this.connected = false;
+        void stalePool.end().catch(() => {});
+      }
+    }
+  }
+
+  async performRestoreInternal(): Promise<void> {
     const ready = await this.ensurePoolAndSchema();
     if (!ready || !this.pool) {
       console.warn('Starting with local SQLite fallback because Hostinger MySQL is currently unreachable.');
@@ -349,7 +412,6 @@ class MysqlPersistenceManager {
             ) {
               const tmpPath = `${paths.DB_PATH}.restore.tmp`;
               fs.writeFileSync(tmpPath, fullDbBuffer);
-              // Clean any stale WAL/SHM sidecar files before replacing DB_PATH
               for (const suffix of ['-wal', '-shm']) {
                 const sidecar = `${paths.DB_PATH}${suffix}`;
                 if (fs.existsSync(sidecar)) {
@@ -416,46 +478,57 @@ class MysqlPersistenceManager {
         restoredFiles += 1;
       }
 
-      // 3. Backfill any existing local files that are not yet in MySQL (first migration)
-      const backfillDir = async (dir: string, category: PersistedFileCategory) => {
-        if (!fs.existsSync(dir)) return;
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          if (!entry.isFile()) continue;
-          if (!isValidPersistedFilename(entry.name)) continue;
-          if (entry.name.endsWith('.restore.tmp')) continue;
-          if (remoteFileSet.has(`${category}:${entry.name}`)) continue;
-          const filePath = resolveConfinedFilePath(dir, entry.name);
-          if (!filePath) continue;
-          await this.saveUploadedFile(
-            category,
-            entry.name,
-            filePath,
-            guessMimeFromFilename(entry.name)
-          );
-          remoteFileSet.add(`${category}:${entry.name}`);
-        }
-      };
-
-      await backfillDir(paths.UPLOADS_DIR, 'uploads');
-      await backfillDir(paths.CERTS_DIR, 'certs');
-
       this.syncedFilesCount = remoteFileSet.size;
       if (restoredFiles > 0) {
         console.log(
           `Hostinger MySQL persistence: restored ${restoredFiles} uploaded file(s) & certificates.`
         );
       }
+
+      // 3. Backfill any existing local files asynchronously after startup (non-blocking)
+      setTimeout(() => {
+        void this.backfillLocalFiles(remoteFileSet);
+      }, 300).unref();
     } catch (err) {
       this.lastError = sanitizeMysqlError(err);
       console.error('Error restoring from Hostinger MySQL:', this.lastError);
     }
   }
 
+  async backfillLocalFiles(remoteFileSet: Set<string>): Promise<void> {
+    if (!this.connected || !this.pool) return;
+    const paths = resolveStoragePaths();
+    const scanDir = async (dir: string, category: PersistedFileCategory) => {
+      if (!fs.existsSync(dir)) return;
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        if (!isValidPersistedFilename(entry.name)) continue;
+        if (entry.name.endsWith('.restore.tmp')) continue;
+        if (remoteFileSet.has(`${category}:${entry.name}`)) continue;
+        const filePath = resolveConfinedFilePath(dir, entry.name);
+        if (!filePath) continue;
+        await this.saveUploadedFile(
+          category,
+          entry.name,
+          filePath,
+          guessMimeFromFilename(entry.name)
+        );
+        remoteFileSet.add(`${category}:${entry.name}`);
+      }
+    };
+    try {
+      await scanDir(paths.UPLOADS_DIR, 'uploads');
+      await scanDir(paths.CERTS_DIR, 'certs');
+    } catch {
+      // ignore non-critical background backfill errors
+    }
+  }
+
   /**
    * Serialized, transactional write-through sync of mercova.db to Hostinger MySQL.
    */
-  public async syncDatabaseFromDisk(
+  async syncDatabaseFromDisk(
     checkpointFn?: () => void,
     options?: { force?: boolean }
   ): Promise<boolean> {
@@ -558,7 +631,7 @@ class MysqlPersistenceManager {
   /**
    * Debounced non-blocking sync scheduled after mutating API responses complete.
    */
-  public scheduleDatabaseSync(checkpointFn?: () => void): void {
+  scheduleDatabaseSync(checkpointFn?: () => void): void {
     if (!this.config.enabled) return;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
@@ -569,7 +642,7 @@ class MysqlPersistenceManager {
     }, 150);
   }
 
-  public async saveUploadedFile(
+  async saveUploadedFile(
     category: PersistedFileCategory,
     filename: string,
     filePath: string,
@@ -613,7 +686,7 @@ class MysqlPersistenceManager {
     }
   }
 
-  public async deleteUploadedFile(
+  async deleteUploadedFile(
     category: PersistedFileCategory,
     filename: string
   ): Promise<void> {
@@ -635,7 +708,7 @@ class MysqlPersistenceManager {
    * On-demand fallback for GET /uploads/:filename if a file was not yet cached on local disk.
    * Strictly limited to category = 'uploads' (NEVER serves 'certs').
    */
-  public async fetchPublicUploadToDisk(
+  async fetchPublicUploadToDisk(
     filename: string
   ): Promise<{ filePath: string; mimeType: string } | null> {
     if (!this.config.enabled || !isValidPersistedFilename(filename)) return null;
@@ -668,7 +741,7 @@ class MysqlPersistenceManager {
     }
   }
 
-  private async refreshSyncedFilesCount(): Promise<void> {
+  async refreshSyncedFilesCount(): Promise<void> {
     if (!this.pool) return;
     try {
       const [rows] = await this.pool.query<RowDataPacket[]>(
@@ -680,12 +753,12 @@ class MysqlPersistenceManager {
     }
   }
 
-  public async flushAndClose(checkpointFn?: () => void): Promise<void> {
+  async flushAndClose(checkpointFn?: () => void): Promise<void> {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
-    if (this.config.enabled) {
+    if (this.config.enabled && this.connected) {
       await this.syncDatabaseFromDisk(checkpointFn);
     }
     if (this.pool) {

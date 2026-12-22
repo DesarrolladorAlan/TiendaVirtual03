@@ -1802,9 +1802,11 @@ function ensureAllLocalesHaveSeries(): void {
 
 ensureAllLocalesHaveSeries();
 
-// If connected to a fresh Hostinger MySQL database with no prior snapshot, upload initial seeded DB right away
+// If connected to a fresh Hostinger MySQL database with no prior snapshot, upload initial seeded DB in background
 if (mysqlPersistence.isConnected() && !mysqlPersistence.hasRestoredSnapshot()) {
-  await mysqlPersistence.syncDatabaseFromDisk(checkpointDatabase, { force: true });
+  setTimeout(() => {
+    void mysqlPersistence.syncDatabaseFromDisk(checkpointDatabase, { force: true });
+  }, 200).unref();
 }
 
 function allocateNextCorrelativo(

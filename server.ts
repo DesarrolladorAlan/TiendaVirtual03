@@ -381,14 +381,18 @@ async function startServer(): Promise<void> {
 
   // On-demand fallback to hydrate persisted public uploads from Hostinger MySQL if missing on local disk
   app.get('/uploads/:filename', async (req, res) => {
-    const filename = String(req.params.filename || '');
-    const hydrated = await mysqlPersistence.fetchPublicUploadToDisk(filename);
-    if (!hydrated) {
+    try {
+      const filename = String(req.params.filename || '');
+      const hydrated = await mysqlPersistence.fetchPublicUploadToDisk(filename);
+      if (!hydrated) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      res.type(hydrated.mimeType).sendFile(hydrated.filePath);
+    } catch {
       res.status(404).end();
-      return;
     }
-    res.setHeader('Cache-Control', 'public, max-age=604800');
-    res.type(hydrated.mimeType).sendFile(hydrated.filePath);
   });
 
   const server = http.createServer(app);
@@ -2798,25 +2802,32 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/persistence-sync', requireSuperAdmin, async (_req, res) => {
-    const statusBefore = mysqlPersistence.getStatus();
-    if (!statusBefore.configured) {
-      res.status(400).json({
-        error:
-          'Faltan configurar las variables DB_HOST, DB_NAME, DB_USER y DB_PASSWORD en Hostinger para activar la sincronización MySQL.',
-        status: statusBefore,
+    try {
+      const statusBefore = mysqlPersistence.getStatus();
+      if (!statusBefore.configured) {
+        res.status(400).json({
+          error:
+            'Faltan configurar las variables DB_HOST, DB_NAME, DB_USER y DB_PASSWORD en Hostinger para activar la sincronización MySQL.',
+          status: statusBefore,
+        });
+        return;
+      }
+      const ok = await mysqlPersistence.syncDatabaseFromDisk(checkpointDatabase, { force: true });
+      const status = mysqlPersistence.getStatus();
+      if (!ok) {
+        res.status(502).json({
+          error: status.lastError || 'No se pudo conectar o sincronizar con MySQL de Hostinger.',
+          status,
+        });
+        return;
+      }
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Error al sincronizar con MySQL.',
+        status: mysqlPersistence.getStatus(),
       });
-      return;
     }
-    const ok = await mysqlPersistence.syncDatabaseFromDisk(checkpointDatabase, { force: true });
-    const status = mysqlPersistence.getStatus();
-    if (!ok) {
-      res.status(502).json({
-        error: status.lastError || 'No se pudo conectar o sincronizar con MySQL de Hostinger.',
-        status,
-      });
-      return;
-    }
-    res.json({ ok: true, status });
   });
 
   app.get('/api/admin/backup-db', requireSuperAdmin, (_req, res) => {
