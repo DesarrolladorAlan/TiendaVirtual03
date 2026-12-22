@@ -1687,9 +1687,11 @@ async function startServer(): Promise<void> {
 
   app.post('/api/admin/guias', requireAdmin, (req, res) => {
     try {
+      const session = getAuthenticatedSession(req)!;
       const b = req.body || {};
       const guia = storeDb.createGuiaRemision({
         idserie: b.idserie ? Number(b.idserie) : null,
+        localId: b.localId ? Number(b.localId) : (session.localId ?? null),
         fechaTraslado: String(b.fechaTraslado || ''),
         codmotivo: String(b.codmotivo || '01'),
         modalidadTransporte: b.modalidadTransporte === 'PUBLICO' ? 'PUBLICO' : 'PRIVADO',
@@ -1927,16 +1929,21 @@ async function startServer(): Promise<void> {
     res.json(getVisibleLocalesForSession(session));
   });
 
-  app.post('/api/admin/locales', requireAdmin, (req, res) => {
+  app.post('/api/admin/locales', requireUserManager, (req, res) => {
     try {
       const b = req.body || {};
+      const rawSerie = Number(b.numeroSerie);
+      if (!Number.isInteger(rawSerie) || rawSerie < 1 || rawSerie > 99) {
+        res.status(400).json({ error: 'Indica un número de serie válido (entero entre 1 y 99).' });
+        return;
+      }
       res.status(201).json(
         storeDb.createLocal({
           nombre: String(b.nombre || ''),
           tipo: b.tipo === 'ALMACEN' ? 'ALMACEN' : 'TIENDA',
           direccion: String(b.direccion || ''),
           telefono: String(b.telefono || ''),
-          numeroSerie: Number(b.numeroSerie || 1),
+          numeroSerie: rawSerie,
         })
       );
     } catch (err) {
@@ -1944,9 +1951,56 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.delete('/api/admin/locales/:id', requireAdmin, (req, res) => {
+  app.put('/api/admin/locales/:id', requireUserManager, (req, res) => {
     try {
-      storeDb.deleteLocal(Number(req.params.id));
+      const session = getAuthenticatedSession(req)!;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID de local inválido.' });
+        return;
+      }
+      if (session.role !== 'superadmin') {
+        const visible = getVisibleLocalesForSession(session);
+        if (!visible.some((l) => l.id === id)) {
+          res.status(403).json({ error: 'No tienes permiso para editar este local.' });
+          return;
+        }
+      }
+      const b = req.body || {};
+      const rawSerie = Number(b.numeroSerie);
+      if (!Number.isInteger(rawSerie) || rawSerie < 1 || rawSerie > 99) {
+        res.status(400).json({ error: 'Indica un número de serie válido (entero entre 1 y 99).' });
+        return;
+      }
+      const updated = storeDb.updateLocal(id, {
+        nombre: String(b.nombre || ''),
+        tipo: b.tipo === 'ALMACEN' ? 'ALMACEN' : 'TIENDA',
+        direccion: String(b.direccion || ''),
+        telefono: String(b.telefono || ''),
+        numeroSerie: rawSerie,
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Error al editar local.' });
+    }
+  });
+
+  app.delete('/api/admin/locales/:id', requireUserManager, (req, res) => {
+    try {
+      const session = getAuthenticatedSession(req)!;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID de local inválido.' });
+        return;
+      }
+      if (session.role !== 'superadmin') {
+        const visible = getVisibleLocalesForSession(session);
+        if (!visible.some((l) => l.id === id)) {
+          res.status(403).json({ error: 'No tienes permiso para eliminar este local.' });
+          return;
+        }
+      }
+      storeDb.deleteLocal(id);
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'No se pudo eliminar local.' });

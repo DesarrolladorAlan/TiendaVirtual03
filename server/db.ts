@@ -55,6 +55,7 @@ import type {
 } from '../src/types.ts';
 import {
   ALL_PAYMENT_METHODS,
+  buildLocalSunatSeries,
   CAJA_METODO_PAGO_LABELS,
   DEFAULT_PAYMENT_METHODS,
   PRODUCT_UNITS_META,
@@ -1728,10 +1729,94 @@ function seedInitialData(): void {
 
 seedInitialData();
 
+function getMaxIssuedCorrelativo(tipocomp: SunatCompType, serie: string): number {
+  if (tipocomp === '09') {
+    const row = db
+      .prepare('SELECT COALESCE(MAX(correlativo), 0) as max_c FROM guias_remision WHERE serie = ?')
+      .get(serie) as { max_c: number } | undefined;
+    return Number(row?.max_c || 0);
+  }
+  if (tipocomp === '07') {
+    const row = db
+      .prepare('SELECT COALESCE(MAX(correlativo), 0) as max_c FROM notas_credito WHERE serie = ?')
+      .get(serie) as { max_c: number } | undefined;
+    return Number(row?.max_c || 0);
+  }
+  const row = db
+    .prepare(
+      'SELECT COALESCE(MAX(correlativo), 0) as max_c FROM orders WHERE tipocomp = ? AND serie = ?'
+    )
+    .get(tipocomp, serie) as { max_c: number } | undefined;
+  return Number(row?.max_c || 0);
+}
+
+function syncLocalSunatSeries(localId: number, numeroSerie: number): void {
+  const s = buildLocalSunatSeries(numeroSerie);
+  const desired: Array<[SunatCompType, string]> = [
+    ['10', s.proforma],
+    ['01', s.factura],
+    ['03', s.boleta],
+    ['07', s.ncFactura],
+    ['07', s.ncBoleta],
+    ['09', s.guiaRemision],
+  ];
+
+  // Remove stale series attached to this local that no longer match the target numeroSerie
+  const desiredKeySet = new Set(desired.map(([tc, ser]) => `${tc}:${ser}`));
+  const currentForLocal = db
+    .prepare('SELECT id, tipocomp, serie FROM sunat_series WHERE local_id = ?')
+    .all(localId) as Array<{ id: number; tipocomp: string; serie: string }>;
+  for (const row of currentForLocal) {
+    if (!desiredKeySet.has(`${row.tipocomp}:${row.serie}`)) {
+      db.prepare('DELETE FROM sunat_series WHERE id = ?').run(row.id);
+    }
+  }
+
+  for (const [tipocomp, serie] of desired) {
+    const maxDocCorr = getMaxIssuedCorrelativo(tipocomp, serie);
+    const existing = db
+      .prepare('SELECT id, correlativo, local_id FROM sunat_series WHERE tipocomp = ? AND serie = ?')
+      .get(tipocomp, serie) as { id: number; correlativo: number; local_id: number } | undefined;
+    if (existing) {
+      const nextCorr = Math.max(Number(existing.correlativo || 0), maxDocCorr);
+      db.prepare('UPDATE sunat_series SET local_id = ?, correlativo = ? WHERE id = ?').run(
+        localId,
+        nextCorr,
+        existing.id
+      );
+    } else {
+      db.prepare(
+        'INSERT INTO sunat_series (tipocomp, serie, correlativo, local_id) VALUES (?, ?, ?, ?)'
+      ).run(tipocomp, serie, maxDocCorr, localId);
+    }
+  }
+}
+
+function ensureAllLocalesHaveSeries(): void {
+  const activeLocales = db
+    .prepare('SELECT id, numero_serie FROM locales WHERE estado = 1 ORDER BY id ASC')
+    .all() as Array<{ id: number; numero_serie: number }>;
+  const usedNums = new Set<number>();
+  for (const loc of activeLocales) {
+    let num = Math.max(1, Math.min(99, Number(loc.numero_serie || 1)));
+    while (usedNums.has(num) && num < 99) {
+      num += 1;
+    }
+    usedNums.add(num);
+    if (num !== Number(loc.numero_serie)) {
+      db.prepare('UPDATE locales SET numero_serie = ? WHERE id = ?').run(num, loc.id);
+    }
+    syncLocalSunatSeries(loc.id, num);
+  }
+}
+
+ensureAllLocalesHaveSeries();
+
 function allocateNextCorrelativo(
   tipocomp: SunatCompType,
   preferredSeriesId?: number | null,
-  seriesPrefix?: string
+  seriesPrefix?: string,
+  localId?: number | null
 ): SunatSeries {
   let row: Record<string, unknown> | undefined;
   if (preferredSeriesId) {
@@ -1739,9 +1824,43 @@ function allocateNextCorrelativo(
       .prepare('SELECT * FROM sunat_series WHERE id = ? AND tipocomp = ?')
       .get(preferredSeriesId, tipocomp) as Record<string, unknown> | undefined;
   }
+  if (!row && localId) {
+    const locRow = db
+      .prepare('SELECT id, numero_serie FROM locales WHERE id = ? AND estado = 1')
+      .get(localId) as { id: number; numero_serie: number } | undefined;
+    if (locRow) {
+      if (seriesPrefix) {
+        row = db
+          .prepare(
+            'SELECT * FROM sunat_series WHERE tipocomp = ? AND local_id = ? AND serie LIKE ? ORDER BY id ASC LIMIT 1'
+          )
+          .get(tipocomp, locRow.id, `${seriesPrefix}%`) as Record<string, unknown> | undefined;
+      } else {
+        row = db
+          .prepare('SELECT * FROM sunat_series WHERE tipocomp = ? AND local_id = ? ORDER BY id ASC LIMIT 1')
+          .get(tipocomp, locRow.id) as Record<string, unknown> | undefined;
+      }
+      if (!row) {
+        syncLocalSunatSeries(locRow.id, Number(locRow.numero_serie || 1));
+        row = seriesPrefix
+          ? (db
+              .prepare(
+                'SELECT * FROM sunat_series WHERE tipocomp = ? AND local_id = ? AND serie LIKE ? ORDER BY id ASC LIMIT 1'
+              )
+              .get(tipocomp, locRow.id, `${seriesPrefix}%`) as Record<string, unknown> | undefined)
+          : (db
+              .prepare(
+                'SELECT * FROM sunat_series WHERE tipocomp = ? AND local_id = ? ORDER BY id ASC LIMIT 1'
+              )
+              .get(tipocomp, locRow.id) as Record<string, unknown> | undefined);
+      }
+    }
+  }
   if (!row && seriesPrefix) {
     row = db
-      .prepare('SELECT * FROM sunat_series WHERE tipocomp = ? AND serie LIKE ? ORDER BY id ASC LIMIT 1')
+      .prepare(
+        'SELECT * FROM sunat_series WHERE tipocomp = ? AND serie LIKE ? ORDER BY local_id ASC, id ASC LIMIT 1'
+      )
       .get(tipocomp, `${seriesPrefix}%`) as Record<string, unknown> | undefined;
   }
   if (!row) {
@@ -2429,8 +2548,8 @@ export const storeDb = {
         balanceDue = Number((total - paidUpfront).toFixed(2));
       }
 
-      // Allocate SUNAT Proforma series & correlativo (tipocomp = '10', e.g. P001)
-      const profSerie = allocateNextCorrelativo('10', null, 'P001');
+      // Allocate SUNAT Proforma series & correlativo (tipocomp = '10', e.g. P001 / P002)
+      const profSerie = allocateNextCorrelativo('10', null, 'P', input.pickupLocalId ?? null);
       const pagoVerificado =
         input.paymentMethod === 'visa' || input.paymentMethod === 'credito' ? 1 : 0;
 
@@ -2660,7 +2779,12 @@ export const storeDb = {
         throw new Error('Para emitir Boleta Electrónica (03) ingresa un DNI o documento válido.');
       }
 
-      const allocated = allocateNextCorrelativo(targetTipocomp, input.idserie ?? null);
+      const allocated = allocateNextCorrelativo(
+        targetTipocomp,
+        input.idserie ?? null,
+        undefined,
+        proforma.pickupLocalId ?? null
+      );
       const emisor = this.getEmisor();
       const now = new Date();
       const fechaEmision = now.toISOString().slice(0, 10);
@@ -2954,6 +3078,7 @@ export const storeDb = {
 
   createGuiaRemision(input: {
     idserie?: number | null;
+    localId?: number | null;
     fechaTraslado: string;
     codmotivo: string;
     modalidadTransporte: 'PRIVADO' | 'PUBLICO';
@@ -3053,7 +3178,7 @@ export const storeDb = {
         conductorLicencia = '';
       }
 
-      const allocated = allocateNextCorrelativo('09', input.idserie ?? null, 'T001');
+      const allocated = allocateNextCorrelativo('09', input.idserie ?? null, 'T', input.localId ?? null);
       const emisor = this.getEmisor();
       const now = new Date();
       const fechaEmision = now.toISOString().slice(0, 10);
@@ -3206,7 +3331,17 @@ export const storeDb = {
       }
 
       const seriesPrefix = refOrder.tipocomp === '01' ? 'FC' : 'BC';
-      const allocated = allocateNextCorrelativo('07', null, seriesPrefix);
+      const refSeriesDigits = refOrder.serie.replace(/^[A-Z]+/, '');
+      const refSeriesNum = Number.parseInt(refSeriesDigits, 10);
+      const exactNcPrefix =
+        Number.isInteger(refSeriesNum) && refSeriesNum >= 1 && refSeriesNum <= 99
+          ? `${seriesPrefix}${String(refSeriesNum).padStart(2, '0')}`
+          : seriesPrefix;
+      const refSeriesRow = db
+        .prepare('SELECT local_id FROM sunat_series WHERE tipocomp = ? AND serie = ?')
+        .get(refOrder.tipocomp, refOrder.serie) as { local_id: number } | undefined;
+      const refLocalId = refSeriesRow?.local_id ?? refOrder.pickupLocalId ?? null;
+      const allocated = allocateNextCorrelativo('07', null, exactNcPrefix, refLocalId);
       const emisor = this.getEmisor();
       const fechaEmision = new Date().toISOString().slice(0, 10);
       const motivoDesc = input.motivoExtra?.trim()
@@ -3809,7 +3944,7 @@ export const storeDb = {
       const opGravadas = Number((total / 1.18).toFixed(2));
       const igvAmount = Number((total - opGravadas).toFixed(2));
       const local = this.getLocalById(input.localId) || this.listLocales()[0];
-      const allocated = allocateNextCorrelativo(input.tipocomp, null);
+      const allocated = allocateNextCorrelativo(input.tipocomp, null, undefined, local?.id ?? null);
       const emisor = this.getEmisor();
       const now = new Date();
       const fechaEmision = now.toISOString().slice(0, 10);
@@ -4349,21 +4484,112 @@ export const storeDb = {
     telefono?: string;
     numeroSerie?: number;
   }): StoreLocal {
-    const nombre = input.nombre.trim();
-    const direccion = input.direccion.trim();
+    const nombre = input.nombre.trim().slice(0, 120);
+    const direccion = input.direccion.trim().slice(0, 220);
+    const telefono = (input.telefono || '').trim().slice(0, 40);
     if (!nombre || !direccion) throw new Error('Nombre y dirección del local son obligatorios.');
-    const res = db
-      .prepare(
-        `INSERT INTO locales (nombre, tipo, direccion, telefono, numero_serie, estado)
-         VALUES (?, ?, ?, ?, ?, 1)`
-      )
-      .run(nombre, input.tipo, direccion, (input.telefono || '').trim(), input.numeroSerie || 1);
-    return this.getLocalById(Number(res.lastInsertRowid))!;
+
+    const rawSerie = Number(input.numeroSerie);
+    if (!Number.isInteger(rawSerie) || rawSerie < 1 || rawSerie > 99) {
+      throw new Error('El número de serie debe ser un número entero entre 1 y 99.');
+    }
+
+    const tx = db.transaction(() => {
+      const dupName = db
+        .prepare('SELECT id FROM locales WHERE LOWER(nombre) = LOWER(?) AND estado = 1')
+        .get(nombre) as { id: number } | undefined;
+      if (dupName) {
+        throw new Error(`Ya existe un local activo con el nombre "${nombre}".`);
+      }
+      const dupSerie = db
+        .prepare('SELECT nombre FROM locales WHERE numero_serie = ? AND estado = 1')
+        .get(rawSerie) as { nombre: string } | undefined;
+      if (dupSerie) {
+        throw new Error(
+          `El número de serie ${rawSerie} ya está asignado al local "${dupSerie.nombre}". Elige otro número.`
+        );
+      }
+
+      const res = db
+        .prepare(
+          `INSERT INTO locales (nombre, tipo, direccion, telefono, numero_serie, estado)
+           VALUES (?, ?, ?, ?, ?, 1)`
+        )
+        .run(nombre, input.tipo, direccion, telefono, rawSerie);
+      const newId = Number(res.lastInsertRowid);
+      syncLocalSunatSeries(newId, rawSerie);
+      return newId;
+    });
+
+    const newId = tx();
+    return this.getLocalById(newId)!;
+  },
+
+  updateLocal(
+    id: number,
+    input: {
+      nombre: string;
+      tipo: 'ALMACEN' | 'TIENDA';
+      direccion: string;
+      telefono?: string;
+      numeroSerie: number;
+    }
+  ): StoreLocal {
+    const nombre = input.nombre.trim().slice(0, 120);
+    const direccion = input.direccion.trim().slice(0, 220);
+    const telefono = (input.telefono || '').trim().slice(0, 40);
+    if (!nombre || !direccion) throw new Error('Nombre y dirección del local son obligatorios.');
+
+    const rawSerie = Number(input.numeroSerie);
+    if (!Number.isInteger(rawSerie) || rawSerie < 1 || rawSerie > 99) {
+      throw new Error('El número de serie debe ser un número entero entre 1 y 99.');
+    }
+
+    const tx = db.transaction(() => {
+      const existing = db
+        .prepare('SELECT id FROM locales WHERE id = ? AND estado = 1')
+        .get(id) as { id: number } | undefined;
+      if (!existing) {
+        throw new Error('Local no encontrado.');
+      }
+      const dupName = db
+        .prepare('SELECT id FROM locales WHERE LOWER(nombre) = LOWER(?) AND id != ? AND estado = 1')
+        .get(nombre, id) as { id: number } | undefined;
+      if (dupName) {
+        throw new Error(`Ya existe otro local activo con el nombre "${nombre}".`);
+      }
+      const dupSerie = db
+        .prepare('SELECT nombre FROM locales WHERE numero_serie = ? AND id != ? AND estado = 1')
+        .get(rawSerie, id) as { nombre: string } | undefined;
+      if (dupSerie) {
+        throw new Error(
+          `El número de serie ${rawSerie} ya está asignado al local "${dupSerie.nombre}". Elige otro número.`
+        );
+      }
+
+      db.prepare(
+        `UPDATE locales
+         SET nombre = ?, tipo = ?, direccion = ?, telefono = ?, numero_serie = ?
+         WHERE id = ?`
+      ).run(nombre, input.tipo, direccion, telefono, rawSerie, id);
+
+      syncLocalSunatSeries(id, rawSerie);
+    });
+
+    tx();
+    return this.getLocalById(id)!;
   },
 
   deleteLocal(id: number): boolean {
     if (id <= 2) throw new Error('Los locales principales base no se pueden eliminar.');
-    return db.prepare('UPDATE locales SET estado = 0 WHERE id = ?').run(id).changes > 0;
+    const tx = db.transaction(() => {
+      const changes = db.prepare('UPDATE locales SET estado = 0 WHERE id = ?').run(id).changes;
+      if (changes > 0) {
+        db.prepare('DELETE FROM sunat_series WHERE local_id = ?').run(id);
+      }
+      return changes > 0;
+    });
+    return tx();
   },
 
   listCompras(): CompraErp[] {

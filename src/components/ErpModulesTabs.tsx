@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildLocalSunatSeries,
   formatPEN,
   formatSunatCorrelativo,
   PRODUCT_UNITS_META,
@@ -481,33 +482,82 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
   // -------------------------------------------------------------------------
   // 6. Locales & Traslados State
   // -------------------------------------------------------------------------
+  const getNextAvailableLocalSerie = (): string => {
+    const used = new Set(locales.map((l) => Number(l.numeroSerie || 1)));
+    let candidate = 1;
+    while (used.has(candidate) && candidate < 99) candidate += 1;
+    return String(candidate);
+  };
+
+  const [editingLocalId, setEditingLocalId] = useState<number | null>(null);
   const [locNombre, setLocNombre] = useState('');
   const [locTipo, setLocTipo] = useState<'TIENDA' | 'ALMACEN'>('TIENDA');
   const [locDireccion, setLocDireccion] = useState('');
   const [locTelefono, setLocTelefono] = useState('');
+  const [locNumeroSerie, setLocNumeroSerie] = useState<string>(() => {
+    const used = new Set(locales.map((l) => Number(l.numeroSerie || 1)));
+    let candidate = 1;
+    while (used.has(candidate) && candidate < 99) candidate += 1;
+    return String(candidate);
+  });
+  const [savingLocal, setSavingLocal] = useState(false);
 
-  const handleCreateLocal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await fetch('/api/admin/locales', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({
-        nombre: locNombre,
-        tipo: locTipo,
-        direccion: locDireccion,
-        telefono: locTelefono,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      onFeedback(data.error || 'Error al crear local.');
-      return;
-    }
+  const resetLocalForm = (nextSerieOverride?: string) => {
+    setEditingLocalId(null);
     setLocNombre('');
+    setLocTipo('TIENDA');
     setLocDireccion('');
     setLocTelefono('');
-    await onRefreshAll();
-    onFeedback(`Local "${data.nombre}" creado.`);
+    setLocNumeroSerie(nextSerieOverride ?? getNextAvailableLocalSerie());
+  };
+
+  const startEditLocal = (l: StoreLocal) => {
+    setEditingLocalId(l.id);
+    setLocNombre(l.nombre);
+    setLocTipo(l.tipo);
+    setLocDireccion(l.direccion);
+    setLocTelefono(l.telefono || '');
+    setLocNumeroSerie(String(l.numeroSerie || 1));
+  };
+
+  const handleSaveLocal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedSerie = Number.parseInt(locNumeroSerie, 10);
+    if (!Number.isInteger(parsedSerie) || parsedSerie < 1 || parsedSerie > 99) {
+      onFeedback('Ingresa un número de serie válido entre 1 y 99.');
+      return;
+    }
+    setSavingLocal(true);
+    try {
+      const isEditing = editingLocalId !== null;
+      const url = isEditing ? `/api/admin/locales/${editingLocalId}` : '/api/admin/locales';
+      const res = await fetch(url, {
+        method: isEditing ? 'PUT' : 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          nombre: locNombre,
+          tipo: locTipo,
+          direccion: locDireccion,
+          telefono: locTelefono,
+          numeroSerie: parsedSerie,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onFeedback(data.error || (isEditing ? 'Error al actualizar local.' : 'Error al crear local.'));
+        return;
+      }
+      const preview = buildLocalSunatSeries(data.numeroSerie || parsedSerie);
+      resetLocalForm(String(Math.min(99, parsedSerie + 1)));
+      await onRefreshAll();
+      onFeedback(
+        isEditing
+          ? `Local "${data.nombre}" actualizado. Series activas: ${preview.factura}, ${preview.boleta}, ${preview.ncFactura}, ${preview.ncBoleta}, ${preview.guiaRemision}.`
+          : `Local "${data.nombre}" creado con series ${preview.factura}, ${preview.boleta}, ${preview.ncFactura}, ${preview.ncBoleta}, ${preview.guiaRemision}.`
+      );
+    } finally {
+      setSavingLocal(false);
+    }
   };
 
   const [trOrigen, setTrOrigen] = useState<number>(locales[0]?.id || 1);
@@ -2062,102 +2112,245 @@ export const ErpModulesTabs: React.FC<ErpModulesProps> = ({
   }
 
   if (section === 'locales') {
+    const canManageLocales = currentUserRole === 'superadmin' || currentUserRole === 'admin';
+    const parsedPreviewSerie = Math.max(1, Math.min(99, Number.parseInt(locNumeroSerie, 10) || 1));
+    const formSeriesPreview = buildLocalSunatSeries(parsedPreviewSerie);
+
     return (
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form
-          onSubmit={handleCreateLocal}
+          onSubmit={handleSaveLocal}
           className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
         >
-          <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
-            <Store className="w-4 h-4 text-[#1D4ED8]" />
-            <h2 className="font-display text-lg font-semibold text-slate-900">
-              Nuevo Local o Almacén
-            </h2>
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <Store className="w-4 h-4 text-[#1D4ED8]" />
+              <h2 className="font-display text-lg font-semibold text-slate-900">
+                {editingLocalId !== null ? 'Editar Local o Almacén' : 'Nuevo Local o Almacén'}
+              </h2>
+            </div>
+            {editingLocalId !== null && (
+              <button
+                type="button"
+                onClick={() => resetLocalForm()}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancelar</span>
+              </button>
+            )}
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Nombre</label>
             <input
               type="text"
               required
+              disabled={!canManageLocales}
               value={locNombre}
               onChange={(e) => setLocNombre(e.target.value)}
               placeholder="Ej. Sucursal San Isidro"
-              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
+              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg disabled:opacity-60"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Tipo</label>
-            <select
-              value={locTipo}
-              onChange={(e) => setLocTipo(e.target.value as 'TIENDA' | 'ALMACEN')}
-              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
-            >
-              <option value="TIENDA">TIENDA (Punto de venta / recojo)</option>
-              <option value="ALMACEN">ALMACÉN</option>
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Tipo</label>
+              <select
+                value={locTipo}
+                disabled={!canManageLocales}
+                onChange={(e) => setLocTipo(e.target.value as 'TIENDA' | 'ALMACEN')}
+                className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg disabled:opacity-60"
+              >
+                <option value="TIENDA">TIENDA (Punto de venta / recojo)</option>
+                <option value="ALMACEN">ALMACÉN</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                N° de Serie SUNAT (1–99) *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={99}
+                step={1}
+                required
+                disabled={!canManageLocales}
+                value={locNumeroSerie}
+                onChange={(e) => setLocNumeroSerie(e.target.value)}
+                placeholder="1"
+                className="w-full px-3 py-2 text-xs font-mono font-semibold text-slate-900 bg-[#FAF9F7] border border-slate-200 rounded-lg disabled:opacity-60"
+              />
+            </div>
           </div>
+
+          {/* Live SUNAT Series Preview Box */}
+          <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200/80 space-y-2">
+            <p className="text-[11px] font-semibold text-[#1D4ED8]">
+              Series de comprobantes para Serie N° {formSeriesPreview.numeroSerie}:
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
+              <div className="bg-white border border-blue-100 rounded-lg px-2 py-1">
+                <span className="text-slate-500 block text-[10px]">Factura</span>
+                <span className="font-mono font-bold text-slate-900">{formSeriesPreview.factura}</span>
+              </div>
+              <div className="bg-white border border-blue-100 rounded-lg px-2 py-1">
+                <span className="text-slate-500 block text-[10px]">Boleta</span>
+                <span className="font-mono font-bold text-slate-900">{formSeriesPreview.boleta}</span>
+              </div>
+              <div className="bg-white border border-blue-100 rounded-lg px-2 py-1">
+                <span className="text-slate-500 block text-[10px]">NC Factura</span>
+                <span className="font-mono font-bold text-slate-900">{formSeriesPreview.ncFactura}</span>
+              </div>
+              <div className="bg-white border border-blue-100 rounded-lg px-2 py-1">
+                <span className="text-slate-500 block text-[10px]">NC Boleta</span>
+                <span className="font-mono font-bold text-slate-900">{formSeriesPreview.ncBoleta}</span>
+              </div>
+              <div className="bg-white border border-blue-100 rounded-lg px-2 py-1 col-span-2 sm:col-span-2">
+                <span className="text-slate-500 block text-[10px]">Guía Remisión Remitente</span>
+                <span className="font-mono font-bold text-slate-900">
+                  {formSeriesPreview.guiaRemision}
+                </span>
+              </div>
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Dirección</label>
             <input
               type="text"
               required
+              disabled={!canManageLocales}
               value={locDireccion}
               onChange={(e) => setLocDireccion(e.target.value)}
               placeholder="Av. Javier Prado Este 1420"
-              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
+              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Teléfono</label>
             <input
               type="text"
+              disabled={!canManageLocales}
               value={locTelefono}
               onChange={(e) => setLocTelefono(e.target.value)}
-              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg"
+              className="w-full px-3 py-2 text-xs bg-[#FAF9F7] border border-slate-200 rounded-lg disabled:opacity-60"
             />
           </div>
-          <button
-            type="submit"
-            className="w-full py-2.5 text-xs font-semibold text-white bg-[#1D4ED8] rounded-xl"
-          >
-            Guardar local
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={!canManageLocales || savingLocal}
+              className="flex-1 py-2.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors"
+            >
+              {savingLocal
+                ? 'Guardando...'
+                : editingLocalId !== null
+                  ? 'Guardar cambios'
+                  : 'Guardar local'}
+            </button>
+            {editingLocalId !== null && (
+              <button
+                type="button"
+                onClick={() => resetLocalForm()}
+                className="px-4 py-2.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
+              >
+                Cancelar
+              </button>
+            )}
+          </div>
         </form>
 
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
           <h3 className="font-display text-lg font-semibold text-slate-900">
             Locales Activos ({locales.length})
           </h3>
-          {locales.map((l) => (
-            <div
-              key={l.id}
-              className="p-4 border border-slate-200 rounded-xl flex items-center justify-between gap-3"
-            >
-              <div>
-                <p className="text-sm font-semibold text-slate-900">
-                  {l.nombre} <span className="text-[11px] font-mono text-[#1D4ED8]">({l.tipo})</span>
-                </p>
-                <p className="text-xs text-slate-500">
-                  {l.direccion} {l.telefono ? `· Tel. ${l.telefono}` : ''}
-                </p>
+          {locales.map((l) => {
+            const s = buildLocalSunatSeries(l.numeroSerie || 1);
+            const isEditingThis = editingLocalId === l.id;
+            return (
+              <div
+                key={l.id}
+                className={`p-4 border rounded-xl flex items-start justify-between gap-3 transition-colors ${
+                  isEditingThis
+                    ? 'border-[#1D4ED8] bg-blue-50/30'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold text-slate-900">
+                      {l.nombre}{' '}
+                      <span className="text-[11px] font-mono text-[#1D4ED8]">({l.tipo})</span>
+                    </p>
+                    <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-slate-900 text-white rounded-md">
+                      Serie {s.numeroSerie}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    {l.direccion} {l.telefono ? `· Tel. ${l.telefono}` : ''}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-slate-100 text-slate-700 rounded">
+                      Fact: {s.factura}
+                    </span>
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-slate-100 text-slate-700 rounded">
+                      Bol: {s.boleta}
+                    </span>
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-slate-100 text-slate-700 rounded">
+                      NC-F: {s.ncFactura}
+                    </span>
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-slate-100 text-slate-700 rounded">
+                      NC-B: {s.ncBoleta}
+                    </span>
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-slate-100 text-slate-700 rounded">
+                      GRE: {s.guiaRemision}
+                    </span>
+                  </div>
+                </div>
+                {canManageLocales && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => startEditLocal(l)}
+                      title="Editar local y serie SUNAT"
+                      aria-label={`Editar ${l.nombre}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#1D4ED8] hover:bg-blue-50 rounded-lg border border-blue-200/80 transition-colors"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Editar</span>
+                    </button>
+                    {l.id > 2 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await fetch(`/api/admin/locales/${l.id}`, {
+                            method: 'DELETE',
+                            headers: authHeaders(),
+                          });
+                          if (!res.ok) {
+                            const err = await res.json().catch(() => ({}));
+                            onFeedback(err.error || 'No se pudo eliminar el local.');
+                            return;
+                          }
+                          if (editingLocalId === l.id) {
+                            resetLocalForm();
+                          }
+                          await onRefreshAll();
+                          onFeedback(`Local "${l.nombre}" eliminado.`);
+                        }}
+                        title="Eliminar local"
+                        aria-label={`Eliminar ${l.nombre}`}
+                        className="text-rose-600 p-1.5 hover:bg-rose-50 rounded-lg"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-              {l.id > 2 && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await fetch(`/api/admin/locales/${l.id}`, {
-                      method: 'DELETE',
-                      headers: authHeaders(),
-                    });
-                    await onRefreshAll();
-                  }}
-                  className="text-rose-600 p-1.5 hover:bg-rose-50 rounded-lg"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     );

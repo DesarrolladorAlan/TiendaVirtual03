@@ -58,7 +58,32 @@ export interface StoreLocal {
   tipo: 'ALMACEN' | 'TIENDA';
   direccion: string;
   telefono: string;
-  numeroSerie?: number;
+  numeroSerie: number;
+}
+
+export interface LocalSunatSeriesPreview {
+  numeroSerie: number;
+  factura: string;
+  boleta: string;
+  ncFactura: string;
+  ncBoleta: string;
+  guiaRemision: string;
+  proforma: string;
+}
+
+export function buildLocalSunatSeries(numeroSerie: number): LocalSunatSeriesPreview {
+  const n = Math.max(1, Math.min(99, Math.floor(Number(numeroSerie) || 1)));
+  const pad3 = String(n).padStart(3, '0');
+  const pad2 = String(n).padStart(2, '0');
+  return {
+    numeroSerie: n,
+    factura: `F${pad3}`,
+    boleta: `B${pad3}`,
+    ncFactura: `FC${pad2}`,
+    ncBoleta: `BC${pad2}`,
+    guiaRemision: `T${pad3}`,
+    proforma: `P${pad3}`,
+  };
 }
 
 export interface EmisorConfig {
