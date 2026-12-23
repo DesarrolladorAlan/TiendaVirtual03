@@ -1821,10 +1821,11 @@ export function getRelationalMirrorSnapshot(): RelationalMirrorSnapshot {
   const seriesRows = db
     .prepare('SELECT id, tipocomp, serie, correlativo, local_id FROM sunat_series ORDER BY id ASC')
     .all() as Array<Record<string, unknown>>;
+  const ubigeosRows = db
+    .prepare('SELECT ubigeo, departamento, provincia, distrito FROM ubigeos ORDER BY ubigeo ASC')
+    .all() as Array<Record<string, unknown>>;
   const productsRows = db
-    .prepare(
-      'SELECT id, sku, name, price, unit_code, units_per_pack, stock, description, category, image_url, active FROM products ORDER BY id ASC'
-    )
+    .prepare('SELECT * FROM products ORDER BY id ASC')
     .all() as Array<Record<string, unknown>>;
   const clientesRows = db
     .prepare(
@@ -1835,6 +1836,72 @@ export function getRelationalMirrorSnapshot(): RelationalMirrorSnapshot {
     .prepare(
       'SELECT id, tipodoc, ruc, razon_social, direccion, telefono, email FROM proveedores ORDER BY id ASC'
     )
+    .all() as Array<Record<string, unknown>>;
+  const transportistasRows = db
+    .prepare('SELECT id, ruc, razon_social, registro_mtc, telefono FROM transportistas ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const conductoresRows = db
+    .prepare('SELECT id, tipo_doc, nro_doc, nombre, licencia, placa FROM conductores ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const settingsRows = db
+    .prepare('SELECT setting_key, setting_value FROM settings ORDER BY setting_key ASC')
+    .all() as Array<Record<string, unknown>>;
+  const ordersRows = db
+    .prepare('SELECT * FROM orders ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const orderItemsRows = db
+    .prepare('SELECT * FROM order_items ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const ventaFormasRows = db
+    .prepare('SELECT * FROM venta_formas_pago ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const trackingEventsRows = db
+    .prepare('SELECT * FROM tracking_events ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const creditosRows = db
+    .prepare('SELECT * FROM creditos ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const cuotasRows = db
+    .prepare('SELECT * FROM cuota_credito ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const pagosRows = db
+    .prepare('SELECT * FROM pagos_recibidos ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const comprasRows = db
+    .prepare('SELECT * FROM compras ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const compraDetalleRows = db
+    .prepare('SELECT * FROM compra_detalle ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const kardexRows = db
+    .prepare('SELECT * FROM kardex_movimientos ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const trasladosRows = db
+    .prepare('SELECT * FROM traslados ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const trasladoDetalleRows = db
+    .prepare('SELECT * FROM traslado_detalle ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const guiasRows = db
+    .prepare('SELECT * FROM guias_remision ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const guiaDetalleRows = db
+    .prepare('SELECT * FROM guia_remision_detalle ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const notasCreditoRows = db
+    .prepare('SELECT * FROM notas_credito ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const notaCreditoDetalleRows = db
+    .prepare('SELECT * FROM nota_credito_detalle ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const reclamacionesRows = db
+    .prepare('SELECT * FROM reclamaciones ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const loginIntentosRows = db
+    .prepare('SELECT scope_key, failed_count, locked_until FROM auth_rate_limits')
+    .all() as Array<Record<string, unknown>>;
+  const cajaCatRows = db
+    .prepare('SELECT id, tipo, nombre FROM caja_categorias ORDER BY id ASC')
     .all() as Array<Record<string, unknown>>;
   const cajaSesionesRows = db
     .prepare('SELECT * FROM caja_sesiones ORDER BY id ASC')
@@ -1868,7 +1935,9 @@ export function getRelationalMirrorSnapshot(): RelationalMirrorSnapshot {
           telefono: String(emisorRow.telefono || ''),
           actividadEconomica: String(emisorRow.actividad_economica || ''),
           yapePhone: String(emisorRow.yape_phone || ''),
+          yapeHolder: String(emisorRow.yape_holder || ''),
           plinPhone: String(emisorRow.plin_phone || ''),
+          plinHolder: String(emisorRow.plin_holder || ''),
           yapeQrUrl: String(emisorRow.yape_qr_url || ''),
           plinQrUrl: String(emisorRow.plin_qr_url || ''),
           logoUrl: String(emisorRow.logo_url || ''),
@@ -1891,10 +1960,18 @@ export function getRelationalMirrorSnapshot(): RelationalMirrorSnapshot {
       correlativo: Number(r.correlativo || 0),
       localId: r.local_id != null ? Number(r.local_id) : null,
     })),
+    ubigeos: ubigeosRows.map((r) => ({
+      ubigeo: String(r.ubigeo || ''),
+      departamento: String(r.departamento || ''),
+      provincia: String(r.provincia || ''),
+      distrito: String(r.distrito || ''),
+    })),
     productos: productsRows.map((r) => ({
       id: Number(r.id),
       sku: String(r.sku || ''),
       nombre: String(r.name || ''),
+      brand: String(r.brand || 'Mercova'),
+      compareAtPrice: r.compare_at_price != null ? Number(r.compare_at_price) : null,
       precio: Number(r.price || 0),
       unidad: String(r.unit_code || 'NIU'),
       cantidadPresentacion: Number(r.units_per_pack || 1),
@@ -1902,6 +1979,10 @@ export function getRelationalMirrorSnapshot(): RelationalMirrorSnapshot {
       descripcion: String(r.description || ''),
       categoria: String(r.category || ''),
       imagen: String(r.image_url || ''),
+      shippingLabel: String(r.shipping_label || 'Envío gratis 24h'),
+      specsJson: String(r.specs_json || '[]'),
+      variantsJson: String(r.variants_json || '[]'),
+      featured: Number(r.featured ?? 0),
       estado: Number(r.active ?? 1),
     })),
     clientes: clientesRows.map((r) => ({
@@ -1922,6 +2003,282 @@ export function getRelationalMirrorSnapshot(): RelationalMirrorSnapshot {
       direccion: String(r.direccion || ''),
       telefono: String(r.telefono || ''),
       email: String(r.email || ''),
+    })),
+    transportistas: transportistasRows.map((r) => ({
+      id: Number(r.id),
+      ruc: String(r.ruc || ''),
+      razonSocial: String(r.razon_social || ''),
+      registroMtc: String(r.registro_mtc || ''),
+      telefono: String(r.telefono || ''),
+    })),
+    conductores: conductoresRows.map((r) => ({
+      id: Number(r.id),
+      tipoDoc: String(r.tipo_doc || '1'),
+      nroDoc: String(r.nro_doc || ''),
+      nombre: String(r.nombre || ''),
+      licencia: String(r.licencia || ''),
+      placa: String(r.placa || ''),
+    })),
+    settings: settingsRows.map((r) => ({
+      key: String(r.setting_key || ''),
+      value: String(r.setting_value || ''),
+    })),
+    orders: ordersRows.map((r) => ({
+      id: Number(r.id),
+      trackingCode: String(r.tracking_code || ''),
+      customerName: String(r.customer_name || ''),
+      docType: String(r.doc_type || '1'),
+      docNumber: String(r.doc_number || ''),
+      receiptType: String(r.receipt_type || '03'),
+      deliveryType: String(r.delivery_type || 'DELIVERY'),
+      pickupLocalId: r.pickup_local_id != null ? Number(r.pickup_local_id) : null,
+      shippingAddress: String(r.shipping_address || ''),
+      shippingDistrict: String(r.shipping_district || ''),
+      shippingReference: String(r.shipping_reference || ''),
+      paymentMethod: String(r.payment_method || 'contra_entrega'),
+      paymentDetails: String(r.payment_details || ''),
+      shippingCost: Number(r.shipping_cost || 0),
+      opGravadas: Number(r.op_gravadas || 0),
+      igvAmount: Number(r.igv_amount || 0),
+      total: Number(r.total || 0),
+      paidUpfront: Number(r.paid_upfront || 0),
+      balanceDue: Number(r.balance_due || 0),
+      status: String(r.status || 'confirmado'),
+      courier: String(r.courier || 'Mercova Express'),
+      estimatedDelivery: String(r.estimated_delivery || ''),
+      tipocomp: String(r.tipocomp || '10'),
+      serie: String(r.serie || 'P001'),
+      correlativo: Number(r.correlativo || r.id || 1),
+      estadoSunat: String(r.estado_sunat || 'pendiente'),
+      pagoVerificado: Number(r.pago_verificado || 0),
+      proformaOrigenId: r.proforma_origen_id != null ? Number(r.proforma_origen_id) : null,
+      ventaConvertidaId: r.venta_convertida_id != null ? Number(r.venta_convertida_id) : null,
+      xmlFilename: String(r.xml_filename || ''),
+      xmlContent: String(r.xml_content || ''),
+      createdAt: String(r.created_at || ''),
+      updatedAt: String(r.updated_at || ''),
+    })),
+    orderItems: orderItemsRows.map((r) => ({
+      id: Number(r.id),
+      orderId: Number(r.order_id),
+      productId: Number(r.product_id),
+      unitPrice: Number(r.unit_price || 0),
+      quantity: Number(r.quantity || 1),
+      unitCode: String(r.unit_code || 'NIU'),
+      unitFactor: Number(r.unit_factor || 1),
+      baseQuantity: Number(r.base_quantity || r.quantity || 1),
+    })),
+    ventaFormasPago: ventaFormasRows.map((r) => ({
+      id: Number(r.id),
+      orderId: Number(r.order_id),
+      forma: String(r.forma || 'Efectivo'),
+      monto: Number(r.monto || 0),
+      nroOperacion: String(r.nro_operacion || ''),
+    })),
+    trackingEvents: trackingEventsRows.map((r) => ({
+      id: Number(r.id),
+      orderId: Number(r.order_id),
+      status: String(r.status || 'confirmado'),
+      title: String(r.title || ''),
+      location: String(r.location || ''),
+      description: String(r.description || ''),
+      courier: String(r.courier || ''),
+      progressPercent: Number(r.progress_percent || 15),
+      timestamp: String(r.timestamp || ''),
+    })),
+    creditos: creditosRows.map((r) => ({
+      id: Number(r.id),
+      orderId: Number(r.order_id),
+      fechaCredito: String(r.fecha_credito || ''),
+      montoTotal: Number(r.monto_total || 0),
+      cuotaInicial: Number(r.cuota_inicial || 0),
+      saldoPendiente: Number(r.saldo_pendiente || 0),
+      moneda: String(r.moneda || 'PEN'),
+      frecuencia: String(r.frecuencia || 'mensual'),
+      numCuotas: Number(r.num_cuotas || 1),
+      estado: String(r.estado || 'activo'),
+    })),
+    cuotasCredito: cuotasRows.map((r) => ({
+      id: Number(r.id),
+      creditoId: Number(r.credito_id),
+      numero: Number(r.numero || 1),
+      fechaVencimiento: String(r.fecha_vencimiento || ''),
+      monto: Number(r.monto || 0),
+      saldoRestante: Number(r.saldo_restante || 0),
+      estado: String(r.estado || 'pendiente'),
+    })),
+    pagosRecibidos: pagosRows.map((r) => ({
+      id: Number(r.id),
+      orderId: r.order_id != null ? Number(r.order_id) : null,
+      creditoId: r.credito_id != null ? Number(r.credito_id) : null,
+      cuotaId: r.cuota_id != null ? Number(r.cuota_id) : null,
+      fechaPago: String(r.fecha_pago || ''),
+      monto: Number(r.monto || 0),
+      tipo: String(r.tipo || 'CONTADO'),
+      metodoPago: String(r.metodo_pago || 'Efectivo'),
+      comprobanteRef: String(r.comprobante_ref || ''),
+      clienteNombre: String(r.cliente_nombre || ''),
+      clienteDoc: String(r.cliente_doc || ''),
+      moneda: String(r.moneda || 'PEN'),
+      observacion: String(r.observacion || ''),
+      estado: String(r.estado || 'activo'),
+    })),
+    compras: comprasRows.map((r) => ({
+      id: Number(r.id),
+      tipoDocumento: String(r.tipo_documento || 'FACTURA'),
+      serie: String(r.serie || ''),
+      numero: String(r.numero || ''),
+      fechaEmision: String(r.fecha_emision || ''),
+      proveedorId: r.proveedor_id != null ? Number(r.proveedor_id) : null,
+      proveedorNombre: String(r.proveedor_nombre || ''),
+      proveedorDoc: String(r.proveedor_doc || ''),
+      localId: Number(r.local_id || 1),
+      moneda: String(r.moneda || 'PEN'),
+      totalGravadas: Number(r.total_gravadas || 0),
+      igv: Number(r.igv || 0),
+      total: Number(r.total || 0),
+      observaciones: String(r.observaciones || ''),
+    })),
+    compraDetalle: compraDetalleRows.map((r) => ({
+      id: Number(r.id),
+      compraId: Number(r.compra_id),
+      productId: Number(r.product_id),
+      cantidad: Number(r.cantidad || 0),
+      precioSinIgv: Number(r.precio_sin_igv || 0),
+      precioConIgv: Number(r.precio_con_igv || 0),
+      igv: Number(r.igv || 0),
+      total: Number(r.total || 0),
+    })),
+    kardex: kardexRows.map((r) => ({
+      id: Number(r.id),
+      productId: Number(r.product_id),
+      localId: Number(r.local_id || 1),
+      tipoMovimiento: String(r.tipo_movimiento || 'ENTRADA'),
+      origen: String(r.origen || 'SISTEMA'),
+      documentoRef: String(r.documento_ref || ''),
+      detalle: String(r.detalle || ''),
+      cantidad: Number(r.cantidad || 0),
+      costoUnitario: Number(r.costo_unitario || 0),
+      saldoPosterior: Number(r.saldo_posterior || 0),
+    })),
+    traslados: trasladosRows.map((r) => ({
+      id: Number(r.id),
+      fecha: String(r.fecha || ''),
+      origenLocalId: Number(r.origen_local_id),
+      destinoLocalId: Number(r.destino_local_id),
+      observaciones: String(r.observaciones || ''),
+      estado: String(r.estado || 'ACTIVO'),
+    })),
+    trasladoDetalle: trasladoDetalleRows.map((r) => ({
+      id: Number(r.id),
+      trasladoId: Number(r.traslado_id),
+      productId: Number(r.product_id),
+      cantidad: Number(r.cantidad || 0),
+    })),
+    guias: guiasRows.map((r) => ({
+      id: Number(r.id),
+      serie: String(r.serie || 'T001'),
+      correlativo: Number(r.correlativo || 1),
+      fechaEmision: String(r.fecha_emision || ''),
+      horaEmision: String(r.hora_emision || '00:00:00'),
+      fechaTraslado: String(r.fecha_traslado || ''),
+      codmotivo: String(r.codmotivo || '01'),
+      descripcionMotivo: String(r.descripcion_motivo || ''),
+      modalidadTransporte: String(r.modalidad_transporte || 'PRIVADO'),
+      pesoTotal: Number(r.peso_total || 1),
+      unidadPeso: String(r.unidad_peso || 'KGM'),
+      numBultos: r.num_bultos != null ? Number(r.num_bultos) : null,
+      tipodocDestinatario: String(r.tipodoc_destinatario || '6'),
+      rucDestinatario: String(r.ruc_destinatario || ''),
+      razonSocialDestinatario: String(r.razon_social_destinatario || ''),
+      ubigeoPartida: String(r.ubigeo_partida || '150101'),
+      direccionPartida: String(r.direccion_partida || ''),
+      ubigeoLlegada: String(r.ubigeo_llegada || '150101'),
+      direccionLlegada: String(r.direccion_llegada || ''),
+      docReferenciaTipo: String(r.doc_referencia_tipo || ''),
+      docReferenciaSerie: String(r.doc_referencia_serie || ''),
+      docReferenciaNumero: r.doc_referencia_numero != null ? Number(r.doc_referencia_numero) : null,
+      transportistaRuc: String(r.transportista_ruc || ''),
+      transportistaRazonSocial: String(r.transportista_razon_social || ''),
+      vehiculoPlaca: String(r.vehiculo_placa || ''),
+      conductorTipoDoc: String(r.conductor_tipo_doc || '1'),
+      conductorNroDoc: String(r.conductor_nro_doc || ''),
+      conductorNombre: String(r.conductor_nombre || ''),
+      conductorLicencia: String(r.conductor_licencia || ''),
+      estadoSunat: String(r.estado_sunat || 'aceptada'),
+      xmlFilename: String(r.xml_filename || ''),
+      xmlContent: String(r.xml_content || ''),
+    })),
+    guiaDetalle: guiaDetalleRows.map((r) => ({
+      id: Number(r.id),
+      guiaId: Number(r.guia_id),
+      item: Number(r.item || 1),
+      codigoProducto: String(r.codigo_producto || ''),
+      descripcion: String(r.descripcion || ''),
+      cantidad: Number(r.cantidad || 1),
+      unidad: String(r.unidad || 'NIU'),
+    })),
+    notasCredito: notasCreditoRows.map((r) => ({
+      id: Number(r.id),
+      serie: String(r.serie || 'FC01'),
+      correlativo: Number(r.correlativo || 1),
+      fechaEmision: String(r.fecha_emision || ''),
+      codmoneda: String(r.codmoneda || 'PEN'),
+      opGravadas: Number(r.op_gravadas || 0),
+      igv: Number(r.igv || 0),
+      total: Number(r.total || 0),
+      docNumber: String(r.doc_number || ''),
+      tipocompRef: String(r.tipocomp_ref || '03'),
+      serieRef: String(r.serie_ref || 'B001'),
+      correlativoRef: Number(r.correlativo_ref || 1),
+      codmotivo: String(r.codmotivo || '01'),
+      xmlFilename: String(r.xml_filename || ''),
+    })),
+    notaCreditoDetalle: notaCreditoDetalleRows.map((r) => ({
+      id: Number(r.id),
+      notaId: Number(r.nota_id),
+      item: Number(r.item || 1),
+      productId: Number(r.product_id),
+      cantidad: Number(r.cantidad || 1),
+      valorUnitario: Number(r.valor_unitario || 0),
+      precioUnitario: Number(r.precio_unitario || 0),
+      igv: Number(r.igv || 0),
+      valorTotal: Number(r.valor_total || 0),
+      importeTotal: Number(r.importe_total || 0),
+      unidad: String(r.unidad || 'NIU'),
+    })),
+    reclamaciones: reclamacionesRows.map((r) => ({
+      id: Number(r.id),
+      codigo: String(r.codigo || ''),
+      tipoDoc: String(r.tipo_doc || '1'),
+      nroDoc: String(r.nro_doc || ''),
+      nombreCompleto: String(r.nombre_completo || ''),
+      domicilio: String(r.domicilio || ''),
+      telefono: String(r.telefono || ''),
+      email: String(r.email || ''),
+      esMenor: Number(r.es_menor || 0),
+      apoderado: String(r.apoderado || ''),
+      bienTipo: String(r.bien_tipo || 'PRODUCTO'),
+      montoReclamado: Number(r.monto_reclamado || 0),
+      nroPedido: String(r.nro_pedido || ''),
+      descripcionBien: String(r.descripcion_bien || ''),
+      tipo: String(r.tipo || 'RECLAMO'),
+      detalle: String(r.detalle || ''),
+      pedidoConsumidor: String(r.pedido_consumidor || ''),
+      estado: String(r.estado || 'PENDIENTE'),
+      respuestaProveedor: String(r.respuesta_proveedor || ''),
+      fechaRespuesta: r.fecha_respuesta ? String(r.fecha_respuesta) : null,
+      createdAt: String(r.created_at || ''),
+    })),
+    loginIntentos: loginIntentosRows.map((r) => ({
+      scopeKey: String(r.scope_key || ''),
+      failedCount: Number(r.failed_count || 0),
+      lockedUntil: Number(r.locked_until || 0),
+    })),
+    cajaCategorias: cajaCatRows.map((r) => ({
+      id: Number(r.id),
+      tipo: String(r.tipo || 'EGRESO'),
+      nombre: String(r.nombre || ''),
     })),
     cajaSesiones: cajaSesionesRows.map((r) => ({
       id: Number(r.id),

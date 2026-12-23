@@ -199,17 +199,7 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
     lastSyncAt: string | null;
     lastSyncBytes: number;
     syncedFilesCount: number;
-    mirroredCounts?: {
-      locales: number;
-      emisor: number;
-      usuarios: number;
-      serie: number;
-      producto: number;
-      cliente: number;
-      proveedor: number;
-      cajaSesiones: number;
-      cajaMovimientos: number;
-    };
+    mirroredCounts?: Record<string, number>;
     lastMirrorAt?: string | null;
     mirrorError?: string | null;
     lastError: string | null;
@@ -2394,17 +2384,32 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
                   </span>
                 </div>
                 {persistenceStatus?.mirroredCounts && persistenceStatus.connected && (
-                  <div className="pt-1.5 border-t border-slate-200/80 text-[11px] text-slate-600">
-                    <span className="font-semibold text-slate-800 block mb-1">
-                      Tablas sincronizadas en phpMyAdmin:
-                    </span>
-                    <span className="font-mono text-slate-700">
-                      usuarios: {persistenceStatus.mirroredCounts.usuarios} · emisor:{' '}
-                      {persistenceStatus.mirroredCounts.emisor} · locales:{' '}
-                      {persistenceStatus.mirroredCounts.locales} · producto:{' '}
-                      {persistenceStatus.mirroredCounts.producto} · serie:{' '}
-                      {persistenceStatus.mirroredCounts.serie}
-                    </span>
+                  <div className="pt-2 border-t border-slate-200/80 text-[11px] text-slate-600 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800">
+                        Tablas sincronizadas en phpMyAdmin:
+                      </span>
+                      <span className="font-mono text-[10px] text-emerald-700 font-semibold">
+                        {Object.values(persistenceStatus.mirroredCounts).filter((n) => n > 0).length}/
+                        {Object.keys(persistenceStatus.mirroredCounts).length} con datos
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono text-[10px] text-slate-700 max-h-36 overflow-y-auto pr-1">
+                      {Object.entries(persistenceStatus.mirroredCounts)
+                        .sort(([, a], [, b]) => b - a)
+                        .map(([tableName, rowCount]) => (
+                          <div key={tableName} className="flex items-center justify-between gap-1">
+                            <span className="truncate text-slate-600">{tableName}</span>
+                            <span
+                              className={
+                                rowCount > 0 ? 'font-semibold text-slate-900' : 'text-slate-400'
+                              }
+                            >
+                              {rowCount}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
                   </div>
                 )}
                 <div className="pt-2 flex flex-wrap gap-2">

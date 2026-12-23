@@ -23,17 +23,7 @@ export interface StoragePaths {
 
 export type PersistedFileCategory = 'uploads' | 'certs';
 
-export interface RelationalMirrorCounts {
-  locales: number;
-  emisor: number;
-  usuarios: number;
-  serie: number;
-  producto: number;
-  cliente: number;
-  proveedor: number;
-  cajaSesiones: number;
-  cajaMovimientos: number;
-}
+export type RelationalMirrorCounts = Record<string, number>;
 
 export interface RelationalMirrorSnapshot {
   locales: Array<{
@@ -59,7 +49,9 @@ export interface RelationalMirrorSnapshot {
     telefono: string;
     actividadEconomica: string;
     yapePhone: string;
+    yapeHolder: string;
     plinPhone: string;
+    plinHolder: string;
     yapeQrUrl: string;
     plinQrUrl: string;
     logoUrl: string;
@@ -81,10 +73,18 @@ export interface RelationalMirrorSnapshot {
     correlativo: number;
     localId: number | null;
   }>;
+  ubigeos: Array<{
+    ubigeo: string;
+    departamento: string;
+    provincia: string;
+    distrito: string;
+  }>;
   productos: Array<{
     id: number;
     sku: string;
     nombre: string;
+    brand: string;
+    compareAtPrice: number | null;
     precio: number;
     unidad: string;
     cantidadPresentacion: number;
@@ -92,6 +92,10 @@ export interface RelationalMirrorSnapshot {
     descripcion: string;
     categoria: string;
     imagen: string;
+    shippingLabel: string;
+    specsJson: string;
+    variantsJson: string;
+    featured: number;
     estado: number;
   }>;
   clientes: Array<{
@@ -112,6 +116,282 @@ export interface RelationalMirrorSnapshot {
     direccion: string;
     telefono: string;
     email: string;
+  }>;
+  transportistas: Array<{
+    id: number;
+    ruc: string;
+    razonSocial: string;
+    registroMtc: string;
+    telefono: string;
+  }>;
+  conductores: Array<{
+    id: number;
+    tipoDoc: string;
+    nroDoc: string;
+    nombre: string;
+    licencia: string;
+    placa: string;
+  }>;
+  settings: Array<{
+    key: string;
+    value: string;
+  }>;
+  orders: Array<{
+    id: number;
+    trackingCode: string;
+    customerName: string;
+    docType: string;
+    docNumber: string;
+    receiptType: string;
+    deliveryType: string;
+    pickupLocalId: number | null;
+    shippingAddress: string;
+    shippingDistrict: string;
+    shippingReference: string;
+    paymentMethod: string;
+    paymentDetails: string;
+    shippingCost: number;
+    opGravadas: number;
+    igvAmount: number;
+    total: number;
+    paidUpfront: number;
+    balanceDue: number;
+    status: string;
+    courier: string;
+    estimatedDelivery: string;
+    tipocomp: string;
+    serie: string;
+    correlativo: number;
+    estadoSunat: string;
+    pagoVerificado: number;
+    proformaOrigenId: number | null;
+    ventaConvertidaId: number | null;
+    xmlFilename: string;
+    xmlContent: string;
+    createdAt: string;
+    updatedAt: string;
+  }>;
+  orderItems: Array<{
+    id: number;
+    orderId: number;
+    productId: number;
+    unitPrice: number;
+    quantity: number;
+    unitCode: string;
+    unitFactor: number;
+    baseQuantity: number;
+  }>;
+  ventaFormasPago: Array<{
+    id: number;
+    orderId: number;
+    forma: string;
+    monto: number;
+    nroOperacion: string;
+  }>;
+  trackingEvents: Array<{
+    id: number;
+    orderId: number;
+    status: string;
+    title: string;
+    location: string;
+    description: string;
+    courier: string;
+    progressPercent: number;
+    timestamp: string;
+  }>;
+  creditos: Array<{
+    id: number;
+    orderId: number;
+    fechaCredito: string;
+    montoTotal: number;
+    cuotaInicial: number;
+    saldoPendiente: number;
+    moneda: string;
+    frecuencia: string;
+    numCuotas: number;
+    estado: string;
+  }>;
+  cuotasCredito: Array<{
+    id: number;
+    creditoId: number;
+    numero: number;
+    fechaVencimiento: string;
+    monto: number;
+    saldoRestante: number;
+    estado: string;
+  }>;
+  pagosRecibidos: Array<{
+    id: number;
+    orderId: number | null;
+    creditoId: number | null;
+    cuotaId: number | null;
+    fechaPago: string;
+    monto: number;
+    tipo: string;
+    metodoPago: string;
+    comprobanteRef: string;
+    clienteNombre: string;
+    clienteDoc: string;
+    moneda: string;
+    observacion: string;
+    estado: string;
+  }>;
+  compras: Array<{
+    id: number;
+    tipoDocumento: string;
+    serie: string;
+    numero: string;
+    fechaEmision: string;
+    proveedorId: number | null;
+    proveedorNombre: string;
+    proveedorDoc: string;
+    localId: number;
+    moneda: string;
+    totalGravadas: number;
+    igv: number;
+    total: number;
+    observaciones: string;
+  }>;
+  compraDetalle: Array<{
+    id: number;
+    compraId: number;
+    productId: number;
+    cantidad: number;
+    precioSinIgv: number;
+    precioConIgv: number;
+    igv: number;
+    total: number;
+  }>;
+  kardex: Array<{
+    id: number;
+    productId: number;
+    localId: number;
+    tipoMovimiento: string;
+    origen: string;
+    documentoRef: string;
+    detalle: string;
+    cantidad: number;
+    costoUnitario: number;
+    saldoPosterior: number;
+  }>;
+  traslados: Array<{
+    id: number;
+    fecha: string;
+    origenLocalId: number;
+    destinoLocalId: number;
+    observaciones: string;
+    estado: string;
+  }>;
+  trasladoDetalle: Array<{
+    id: number;
+    trasladoId: number;
+    productId: number;
+    cantidad: number;
+  }>;
+  guias: Array<{
+    id: number;
+    serie: string;
+    correlativo: number;
+    fechaEmision: string;
+    horaEmision: string;
+    fechaTraslado: string;
+    codmotivo: string;
+    descripcionMotivo: string;
+    modalidadTransporte: string;
+    pesoTotal: number;
+    unidadPeso: string;
+    numBultos: number | null;
+    tipodocDestinatario: string;
+    rucDestinatario: string;
+    razonSocialDestinatario: string;
+    ubigeoPartida: string;
+    direccionPartida: string;
+    ubigeoLlegada: string;
+    direccionLlegada: string;
+    docReferenciaTipo: string;
+    docReferenciaSerie: string;
+    docReferenciaNumero: number | null;
+    transportistaRuc: string;
+    transportistaRazonSocial: string;
+    vehiculoPlaca: string;
+    conductorTipoDoc: string;
+    conductorNroDoc: string;
+    conductorNombre: string;
+    conductorLicencia: string;
+    estadoSunat: string;
+    xmlFilename: string;
+    xmlContent: string;
+  }>;
+  guiaDetalle: Array<{
+    id: number;
+    guiaId: number;
+    item: number;
+    codigoProducto: string;
+    descripcion: string;
+    cantidad: number;
+    unidad: string;
+  }>;
+  notasCredito: Array<{
+    id: number;
+    serie: string;
+    correlativo: number;
+    fechaEmision: string;
+    codmoneda: string;
+    opGravadas: number;
+    igv: number;
+    total: number;
+    docNumber: string;
+    tipocompRef: string;
+    serieRef: string;
+    correlativoRef: number;
+    codmotivo: string;
+    xmlFilename: string;
+  }>;
+  notaCreditoDetalle: Array<{
+    id: number;
+    notaId: number;
+    item: number;
+    productId: number;
+    cantidad: number;
+    valorUnitario: number;
+    precioUnitario: number;
+    igv: number;
+    valorTotal: number;
+    importeTotal: number;
+    unidad: string;
+  }>;
+  reclamaciones: Array<{
+    id: number;
+    codigo: string;
+    tipoDoc: string;
+    nroDoc: string;
+    nombreCompleto: string;
+    domicilio: string;
+    telefono: string;
+    email: string;
+    esMenor: number;
+    apoderado: string;
+    bienTipo: string;
+    montoReclamado: number;
+    nroPedido: string;
+    descripcionBien: string;
+    tipo: string;
+    detalle: string;
+    pedidoConsumidor: string;
+    estado: string;
+    respuestaProveedor: string;
+    fechaRespuesta: string | null;
+    createdAt: string;
+  }>;
+  loginIntentos: Array<{
+    scopeKey: string;
+    failedCount: number;
+    lockedUntil: number;
+  }>;
+  cajaCategorias: Array<{
+    id: number;
+    tipo: string;
+    nombre: string;
   }>;
   cajaSesiones: Array<{
     id: number;
@@ -264,6 +544,108 @@ function sanitizeMysqlError(err: unknown): string {
     .slice(0, 220);
 }
 
+function toMysqlDate(raw?: string | null): string {
+  if (raw) {
+    const m = String(raw).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().slice(0, 10);
+    }
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function toMysqlDateTime(raw?: string | null): string {
+  if (raw) {
+    const trimmed = String(raw).trim();
+    const dt = trimmed.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/);
+    if (dt) return `${dt[1]} ${dt[2]}`;
+    const dOnly = trimmed.match(/^(\d{4}-\d{2}-\d{2})$/);
+    if (dOnly) return `${dOnly[1]} 00:00:00`;
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().slice(0, 19).replace('T', ' ');
+    }
+  }
+  return new Date().toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function toMysqlTime(raw?: string | null): string {
+  if (raw) {
+    const full = String(raw).trim().match(/(\d{2}:\d{2}:\d{2})/);
+    if (full) return full[1];
+    const hm = String(raw).trim().match(/(\d{2}:\d{2})/);
+    if (hm) return `${hm[1]}:00`;
+  }
+  return '00:00:00';
+}
+
+const VALID_TRACKING_STATUSES = new Set([
+  'confirmado',
+  'preparando',
+  'en_transito',
+  'en_reparto',
+  'entregado',
+]);
+
+function normalizeTrackingStatus(raw?: string | null): string {
+  const s = String(raw || '').trim().toLowerCase();
+  return VALID_TRACKING_STATUSES.has(s) ? s : 'confirmado';
+}
+
+const SUNAT_UNIDADES_CATALOG: Array<[string, string, number]> = [
+  ['NIU', 'UNIDADES', 1],
+  ['DEC', 'DECENAS', 10],
+  ['DZN', 'DOCENAS', 12],
+  ['CEN', 'CIENTOS', 100],
+  ['BX', 'CAJAS', 1],
+];
+
+const SUNAT_MONEDAS_CATALOG: Array<[string, string]> = [
+  ['PEN', 'SOLES'],
+  ['USD', 'DÓLARES AMERICANOS'],
+];
+
+const SUNAT_TIPO_DOC_CATALOG: Array<[string, string]> = [
+  ['1', 'DNI'],
+  ['4', 'CARNET DE EXTRANJERÍA'],
+  ['6', 'RUC'],
+];
+
+const SUNAT_TIPO_COMP_CATALOG: Array<[string, string]> = [
+  ['01', 'FACTURA ELECTRÓNICA'],
+  ['03', 'BOLETA DE VENTA ELECTRÓNICA'],
+  ['07', 'NOTA DE CRÉDITO ELECTRÓNICA'],
+  ['08', 'NOTA DE DÉBITO ELECTRÓNICA'],
+  ['09', 'GUÍA DE REMISIÓN REMITENTE'],
+  ['10', 'PROFORMA / NOTA DE VENTA'],
+];
+
+const SUNAT_AFECTACION_CATALOG: Array<[string, string, string, string, string]> = [
+  ['10', 'Gravado - Operación Onerosa', '1000', 'IGV', 'VAT'],
+  ['20', 'Exonerado - Operación Onerosa', '9997', 'EXO', 'VAT'],
+  ['30', 'Inafecto - Operación Onerosa', '9998', 'INA', 'FRE'],
+];
+
+const SUNAT_PARAMETRICA_CATALOG: Array<[string, string, string]> = [
+  ['01', 'G', 'Venta'],
+  ['02', 'G', 'Compra'],
+  ['04', 'G', 'Traslado entre establecimientos de la misma empresa'],
+  ['08', 'G', 'Importación'],
+  ['09', 'G', 'Exportación'],
+  ['13', 'G', 'Otros'],
+  ['14', 'G', 'Venta sujeta a confirmación del comprador'],
+  ['01', 'C', 'Anulación de la operación'],
+  ['02', 'C', 'Anulación por error en el RUC'],
+  ['03', 'C', 'Corrección por error en la descripción'],
+  ['04', 'C', 'Descuento global'],
+  ['05', 'C', 'Descuento por ítem'],
+  ['06', 'C', 'Devolución total'],
+  ['07', 'C', 'Devolución por ítem'],
+  ['09', 'C', 'Disminución en el valor'],
+];
+
 interface MysqlEnvConfig {
   enabled: boolean;
   host: string;
@@ -346,17 +728,7 @@ class MysqlPersistenceManager {
   lastSyncAt: string | null = null;
   lastSyncBytes = 0;
   syncedFilesCount = 0;
-  mirroredCounts: RelationalMirrorCounts = {
-    locales: 0,
-    emisor: 0,
-    usuarios: 0,
-    serie: 0,
-    producto: 0,
-    cliente: 0,
-    proveedor: 0,
-    cajaSesiones: 0,
-    cajaMovimientos: 0,
-  };
+  mirroredCounts: RelationalMirrorCounts = {};
   lastMirrorAt: string | null = null;
   mirrorError: string | null = null;
   lastError: string | null = null;
@@ -810,9 +1182,8 @@ class MysqlPersistenceManager {
   }
 
   /**
-   * Mirrors relational rows from SQLite into native Hostinger MySQL tables
-   * (locales, emisor, usuarios, serie, producto, cliente, proveedor, caja_sesiones, caja_movimientos)
-   * so phpMyAdmin and external PHP/ERP tools always see live rows.
+   * Mirrors ALL relational rows & SUNAT reference catalogs from SQLite into native Hostinger MySQL tables
+   * in strict foreign-key order so phpMyAdmin and external PHP/ERP tools always see live, complete data.
    */
   async syncRelationalMirrorOnly(): Promise<boolean> {
     if (!this.config.enabled || !this.mirrorProvider) return false;
@@ -828,17 +1199,7 @@ class MysqlPersistenceManager {
         const snapshot = this.mirrorProvider!();
         const conn = await this.pool.getConnection();
         const errors: string[] = [];
-        const counts: RelationalMirrorCounts = {
-          locales: 0,
-          emisor: 0,
-          usuarios: 0,
-          serie: 0,
-          producto: 0,
-          cliente: 0,
-          proveedor: 0,
-          cajaSesiones: 0,
-          cajaMovimientos: 0,
-        };
+        const counts: RelationalMirrorCounts = {};
 
         const getCols = async (tableName: string): Promise<Map<string, string>> => {
           const [rows] = await conn.query<RowDataPacket[]>(
@@ -849,13 +1210,124 @@ class MysqlPersistenceManager {
           );
           const map = new Map<string, string>();
           for (const r of rows) {
-            map.set(String(r.COLUMN_NAME || '').toLowerCase(), String(r.COLUMN_TYPE || '').toLowerCase());
+            map.set(
+              String(r.COLUMN_NAME || '').toLowerCase(),
+              String(r.COLUMN_TYPE || '').toLowerCase()
+            );
           }
           return map;
         };
 
+        const upsertDynamic = async (
+          tableName: string,
+          cols: Map<string, string>,
+          pkCols: string[],
+          fields: Array<[string, unknown]>
+        ): Promise<boolean> => {
+          const filtered = fields.filter(([k]) => cols.has(k));
+          if (filtered.length === 0) return false;
+          const pkSet = new Set(pkCols);
+          const colSql = filtered.map(([k]) => `\`${k}\``).join(', ');
+          const placeholders = filtered.map(() => '?').join(', ');
+          const updateCols = filtered.filter(([k]) => !pkSet.has(k));
+          const updateSql =
+            updateCols.length > 0
+              ? updateCols.map(([k]) => `\`${k}\` = VALUES(\`${k}\`)`).join(', ')
+              : `\`${filtered[0][0]}\` = VALUES(\`${filtered[0][0]}\`)`;
+          await conn.query(
+            `INSERT INTO \`${tableName}\` (${colSql}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updateSql}`,
+            filtered.map(([, v]) => v)
+          );
+          return true;
+        };
+
+        const seedCatalogTable = async (
+          tableName: string,
+          colNames: string[],
+          rowsData: Array<Array<unknown>>
+        ): Promise<number> => {
+          try {
+            const cols = await getCols(tableName);
+            if (cols.size === 0 || !colNames.every((c) => cols.has(c))) return 0;
+            const [cntRows] = await conn.query<RowDataPacket[]>(
+              `SELECT COUNT(*) AS cnt FROM \`${tableName}\``
+            );
+            const existingCount = Number(cntRows[0]?.cnt || 0);
+            if (existingCount >= rowsData.length || rowsData.length === 0) {
+              return existingCount;
+            }
+            const colSql = colNames.map((c) => `\`${c}\``).join(', ');
+            const rowTuple = `(${colNames.map(() => '?').join(', ')})`;
+            const chunkSize = 50;
+            for (let i = 0; i < rowsData.length; i += chunkSize) {
+              const slice = rowsData.slice(i, i + chunkSize);
+              const valuesSql = slice.map(() => rowTuple).join(', ');
+              const flatParams: unknown[] = [];
+              for (const r of slice) flatParams.push(...r);
+              await conn.query(
+                `INSERT IGNORE INTO \`${tableName}\` (${colSql}) VALUES ${valuesSql}`,
+                flatParams
+              );
+            }
+            const [afterRows] = await conn.query<RowDataPacket[]>(
+              `SELECT COUNT(*) AS cnt FROM \`${tableName}\``
+            );
+            return Number(afterRows[0]?.cnt || 0);
+          } catch (tblErr) {
+            errors.push(`${tableName}: ${sanitizeMysqlError(tblErr)}`);
+            return 0;
+          }
+        };
+
         try {
-          // 1. LOCALES (must run first because usuarios / serie have FK -> locales.id)
+          // =================================================================
+          // A. CATÁLOGOS PARAMÉTRICOS SUNAT (se llenan 1 vez por INSERT IGNORE)
+          // =================================================================
+          counts.unidad = await seedCatalogTable(
+            'unidad',
+            ['codigo', 'descripcion', 'factor_base'],
+            SUNAT_UNIDADES_CATALOG
+          );
+          counts.moneda = await seedCatalogTable(
+            'moneda',
+            ['codigo', 'descripcion'],
+            SUNAT_MONEDAS_CATALOG
+          );
+          counts.tipo_documento = await seedCatalogTable(
+            'tipo_documento',
+            ['codigo', 'descripcion'],
+            SUNAT_TIPO_DOC_CATALOG
+          );
+          counts.tipo_comprobante = await seedCatalogTable(
+            'tipo_comprobante',
+            ['codigo', 'descripcion'],
+            SUNAT_TIPO_COMP_CATALOG
+          );
+          counts.tipo_afectacion = await seedCatalogTable(
+            'tipo_afectacion',
+            ['codigo', 'descripcion', 'codigo_afectacion', 'nombre_afectacion', 'tipo_afectacion'],
+            SUNAT_AFECTACION_CATALOG
+          );
+          counts.tabla_parametrica = await seedCatalogTable(
+            'tabla_parametrica',
+            ['codigo', 'tipo', 'descripcion'],
+            SUNAT_PARAMETRICA_CATALOG
+          );
+          counts.ubigeo = await seedCatalogTable(
+            'ubigeo',
+            ['ubigeo', 'departamento', 'provincia', 'distrito'],
+            snapshot.ubigeos.map((u) => [
+              u.ubigeo.slice(0, 6),
+              u.departamento.slice(0, 50),
+              u.provincia.slice(0, 50),
+              u.distrito.slice(0, 50),
+            ])
+          );
+
+          // =================================================================
+          // B. LOCALES, EMISOR, USUARIOS, SERIES & CORRELATIVOS
+          // =================================================================
+          counts.locales = 0;
           try {
             let cols = await getCols('locales');
             if (cols.size === 0) {
@@ -876,49 +1348,16 @@ class MysqlPersistenceManager {
             }
             for (const loc of snapshot.locales) {
               const safeTipo = loc.tipo.toUpperCase() === 'ALMACEN' ? 'ALMACEN' : 'TIENDA';
-              const hasNumSerie = cols.has('numero_serie');
               try {
-                if (hasNumSerie) {
-                  await conn.query(
-                    `INSERT INTO locales (id, nombre, tipo, numero_serie, direccion, telefono, estado)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE
-                       nombre = VALUES(nombre),
-                       tipo = VALUES(tipo),
-                       numero_serie = VALUES(numero_serie),
-                       direccion = VALUES(direccion),
-                       telefono = VALUES(telefono),
-                       estado = VALUES(estado)`,
-                    [
-                      loc.id,
-                      loc.nombre.slice(0, 100),
-                      safeTipo,
-                      loc.numeroSerie,
-                      loc.direccion.slice(0, 255),
-                      loc.telefono.slice(0, 30),
-                      loc.estado ? 1 : 0,
-                    ]
-                  );
-                } else {
-                  await conn.query(
-                    `INSERT INTO locales (id, nombre, tipo, direccion, telefono, estado)
-                     VALUES (?, ?, ?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE
-                       nombre = VALUES(nombre),
-                       tipo = VALUES(tipo),
-                       direccion = VALUES(direccion),
-                       telefono = VALUES(telefono),
-                       estado = VALUES(estado)`,
-                    [
-                      loc.id,
-                      loc.nombre.slice(0, 100),
-                      safeTipo,
-                      loc.direccion.slice(0, 255),
-                      loc.telefono.slice(0, 30),
-                      loc.estado ? 1 : 0,
-                    ]
-                  );
-                }
+                await upsertDynamic('locales', cols, ['id'], [
+                  ['id', loc.id],
+                  ['nombre', loc.nombre.slice(0, 100)],
+                  ['tipo', safeTipo],
+                  ['numero_serie', loc.numeroSerie],
+                  ['direccion', loc.direccion.slice(0, 255)],
+                  ['telefono', loc.telefono.slice(0, 30)],
+                  ['estado', loc.estado ? 1 : 0],
+                ]);
                 counts.locales += 1;
               } catch (rowErr) {
                 errors.push(`locales#${loc.id}: ${sanitizeMysqlError(rowErr)}`);
@@ -928,7 +1367,23 @@ class MysqlPersistenceManager {
             errors.push(`locales: ${sanitizeMysqlError(tblErr)}`);
           }
 
-          // 2. EMISOR (includes QR Yape/Plin & Logo columns when supported)
+          const validLocalIds = new Set<number>();
+          let fallbackLocalId: number | null = null;
+          try {
+            const [mysqlLocalRows] = await conn.query<RowDataPacket[]>(
+              'SELECT id FROM locales ORDER BY id ASC'
+            );
+            for (const r of mysqlLocalRows) {
+              const lid = Number(r.id);
+              validLocalIds.add(lid);
+              if (fallbackLocalId === null) fallbackLocalId = lid;
+            }
+          } catch {
+            // ignore if locales table unavailable
+          }
+
+          // EMISOR (incluye columnas QR Yape/Plin, titulares y Logo)
+          counts.emisor = 0;
           if (snapshot.emisor) {
             try {
               let cols = await getCols('emisor');
@@ -949,7 +1404,9 @@ class MysqlPersistenceManager {
                     telefono VARCHAR(30) DEFAULT NULL,
                     actividad_economica VARCHAR(500) DEFAULT NULL,
                     yape_phone VARCHAR(30) DEFAULT NULL,
+                    yape_holder VARCHAR(150) DEFAULT NULL,
                     plin_phone VARCHAR(30) DEFAULT NULL,
+                    plin_holder VARCHAR(150) DEFAULT NULL,
                     yape_qr_url VARCHAR(255) DEFAULT NULL,
                     plin_qr_url VARCHAR(255) DEFAULT NULL,
                     logo_url VARCHAR(255) DEFAULT NULL,
@@ -961,7 +1418,9 @@ class MysqlPersistenceManager {
                 const extraEmisorCols: Array<[string, string]> = [
                   ['actividad_economica', 'VARCHAR(500) DEFAULT NULL'],
                   ['yape_phone', 'VARCHAR(30) DEFAULT NULL'],
+                  ['yape_holder', 'VARCHAR(150) DEFAULT NULL'],
                   ['plin_phone', 'VARCHAR(30) DEFAULT NULL'],
+                  ['plin_holder', 'VARCHAR(150) DEFAULT NULL'],
                   ['yape_qr_url', 'VARCHAR(255) DEFAULT NULL'],
                   ['plin_qr_url', 'VARCHAR(255) DEFAULT NULL'],
                   ['logo_url', 'VARCHAR(255) DEFAULT NULL'],
@@ -972,14 +1431,14 @@ class MysqlPersistenceManager {
                       await conn.query(`ALTER TABLE emisor ADD COLUMN \`${colName}\` ${colDef}`);
                       cols.set(colName, colDef.toLowerCase());
                     } catch {
-                      // Safe fallback: skip optional column if ALTER is restricted
+                      // Skip optional column if ALTER is restricted
                     }
                   }
                 }
               }
 
               const em = snapshot.emisor;
-              const allEmisorFields: Array<[string, unknown]> = [
+              const ok = await upsertDynamic('emisor', cols, ['id'], [
                 ['id', 1],
                 ['tipodoc', (em.tipodoc || '6').slice(0, 1)],
                 ['ruc', (em.ruc || '20601234567').slice(0, 11)],
@@ -994,32 +1453,21 @@ class MysqlPersistenceManager {
                 ['telefono', (em.telefono || '').slice(0, 30)],
                 ['actividad_economica', (em.actividadEconomica || '').slice(0, 500)],
                 ['yape_phone', (em.yapePhone || '').slice(0, 30)],
+                ['yape_holder', (em.yapeHolder || '').slice(0, 150)],
                 ['plin_phone', (em.plinPhone || '').slice(0, 30)],
+                ['plin_holder', (em.plinHolder || '').slice(0, 150)],
                 ['yape_qr_url', (em.yapeQrUrl || '').slice(0, 255)],
                 ['plin_qr_url', (em.plinQrUrl || '').slice(0, 255)],
                 ['logo_url', (em.logoUrl || '').slice(0, 255)],
-              ];
-              const fieldValues = allEmisorFields.filter(([k]) => cols.has(k));
-
-              if (fieldValues.length >= 2) {
-                const colSql = fieldValues.map(([k]) => `\`${k}\``).join(', ');
-                const placeholders = fieldValues.map(() => '?').join(', ');
-                const updates = fieldValues
-                  .filter(([k]) => k !== 'id')
-                  .map(([k]) => `\`${k}\` = VALUES(\`${k}\`)`)
-                  .join(', ');
-                await conn.query(
-                  `INSERT INTO emisor (${colSql}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updates}`,
-                  fieldValues.map(([, v]) => v)
-                );
-                counts.emisor = 1;
-              }
+              ]);
+              if (ok) counts.emisor = 1;
             } catch (tblErr) {
               errors.push(`emisor: ${sanitizeMysqlError(tblErr)}`);
             }
           }
 
-          // 3. USUARIOS (auto-widens ENUM to support superadmin and guarantees unique non-empty email)
+          // USUARIOS
+          counts.usuarios = 0;
           try {
             let cols = await getCols('usuarios');
             if (cols.size === 0) {
@@ -1048,7 +1496,7 @@ class MysqlPersistenceManager {
                   );
                   cols.set('rol', "enum('superadmin','admin','vendedor')");
                 } catch {
-                  // Will map superadmin -> admin below if ALTER is disallowed
+                  // Fallback below if ALTER is disallowed
                 }
               }
             }
@@ -1056,8 +1504,6 @@ class MysqlPersistenceManager {
             const supportsSuperadminRole =
               !(cols.get('rol') || '').startsWith('enum(') ||
               (cols.get('rol') || '').includes("'superadmin'");
-            const [mysqlLocalRows] = await conn.query<RowDataPacket[]>('SELECT id FROM locales');
-            const validLocalIds = new Set(mysqlLocalRows.map((r) => Number(r.id)));
             const usedEmails = new Set<string>();
 
             for (const u of snapshot.usuarios) {
@@ -1065,10 +1511,9 @@ class MysqlPersistenceManager {
               if (!cleanUsername) continue;
               let safeEmail = (u.email || '').trim().toLowerCase().slice(0, 100);
               if (!safeEmail || usedEmails.has(safeEmail)) {
-                safeEmail = `${cleanUsername.toLowerCase().replace(/[^a-z0-9._-]/g, '_')}@usuarios.local`.slice(
-                  0,
-                  100
-                );
+                safeEmail = `${cleanUsername
+                  .toLowerCase()
+                  .replace(/[^a-z0-9._-]/g, '_')}@usuarios.local`.slice(0, 100);
               }
               usedEmails.add(safeEmail);
 
@@ -1080,33 +1525,20 @@ class MysqlPersistenceManager {
                   : u.rol === 'admin'
                     ? 'admin'
                     : 'vendedor';
-              const safeLocalId =
-                u.localId && validLocalIds.has(u.localId) ? u.localId : null;
+              const safeLocalId = u.localId && validLocalIds.has(u.localId) ? u.localId : null;
               const safeHash = (u.passwordHash || 'pending-setup').slice(0, 255);
 
               try {
-                await conn.query(
-                  `INSERT INTO usuarios (id, username, password_hash, nombre, email, rol, local_id, estado)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                   ON DUPLICATE KEY UPDATE
-                     username = VALUES(username),
-                     password_hash = VALUES(password_hash),
-                     nombre = VALUES(nombre),
-                     email = VALUES(email),
-                     rol = VALUES(rol),
-                     local_id = VALUES(local_id),
-                     estado = VALUES(estado)`,
-                  [
-                    u.id,
-                    cleanUsername,
-                    safeHash,
-                    u.nombre.slice(0, 100),
-                    safeEmail,
-                    safeRol,
-                    safeLocalId,
-                    u.estado ? 1 : 0,
-                  ]
-                );
+                await upsertDynamic('usuarios', cols, ['id'], [
+                  ['id', u.id],
+                  ['username', cleanUsername],
+                  ['password_hash', safeHash],
+                  ['nombre', u.nombre.slice(0, 100)],
+                  ['email', safeEmail],
+                  ['rol', safeRol],
+                  ['local_id', safeLocalId],
+                  ['estado', u.estado ? 1 : 0],
+                ]);
                 counts.usuarios += 1;
               } catch (rowErr) {
                 errors.push(`usuarios@${cleanUsername}: ${sanitizeMysqlError(rowErr)}`);
@@ -1116,7 +1548,9 @@ class MysqlPersistenceManager {
             errors.push(`usuarios: ${sanitizeMysqlError(tblErr)}`);
           }
 
-          // 4. SERIE (SUNAT series per local)
+          // SERIE & CONTROL_CORRELATIVOS
+          counts.serie = 0;
+          counts.control_correlativos = 0;
           try {
             let cols = await getCols('serie');
             if (cols.size === 0) {
@@ -1132,106 +1566,61 @@ class MysqlPersistenceManager {
               `);
               cols = await getCols('serie');
             }
-            const validLocalIds = new Set(snapshot.locales.map((l) => l.id));
+            const corrCols = await getCols('control_correlativos');
+
             for (const s of snapshot.series) {
               try {
-                await conn.query(
-                  `INSERT INTO serie (id, tipocomp, serie, correlativo, local_id)
-                   VALUES (?, ?, ?, ?, ?)
-                   ON DUPLICATE KEY UPDATE
-                     tipocomp = VALUES(tipocomp),
-                     serie = VALUES(serie),
-                     correlativo = VALUES(correlativo),
-                     local_id = VALUES(local_id)`,
-                  [
-                    s.id,
-                    s.tipocomp.slice(0, 2),
-                    s.serie.slice(0, 8),
-                    Number(s.correlativo || 0),
-                    s.localId && validLocalIds.has(s.localId) ? s.localId : null,
-                  ]
-                );
+                await upsertDynamic('serie', cols, ['id'], [
+                  ['id', s.id],
+                  ['tipocomp', s.tipocomp.slice(0, 2)],
+                  ['serie', s.serie.slice(0, 8)],
+                  ['correlativo', Number(s.correlativo || 0)],
+                  ['local_id', s.localId && validLocalIds.has(s.localId) ? s.localId : null],
+                ]);
                 counts.serie += 1;
               } catch (rowErr) {
                 errors.push(`serie#${s.serie}: ${sanitizeMysqlError(rowErr)}`);
+              }
+
+              if (corrCols.size > 0 && s.serie) {
+                try {
+                  await upsertDynamic('control_correlativos', corrCols, ['tipo_comprobante', 'serie'], [
+                    ['tipo_comprobante', s.tipocomp.slice(0, 2)],
+                    ['serie', s.serie.slice(0, 4)],
+                    ['ultimo_correlativo', Number(s.correlativo || 0)],
+                  ]);
+                  counts.control_correlativos += 1;
+                } catch (rowErr) {
+                  errors.push(`control_correlativos#${s.serie}: ${sanitizeMysqlError(rowErr)}`);
+                }
               }
             }
           } catch (tblErr) {
             errors.push(`serie: ${sanitizeMysqlError(tblErr)}`);
           }
 
-          // 5. PRODUCTO
-          try {
-            const cols = await getCols('producto');
-            if (cols.size > 0) {
-              for (const p of snapshot.productos) {
-                const allProductFields: Array<[string, unknown]> = [
-                  ['codigo', p.id],
-                  ['codigointerno', p.sku.slice(0, 50)],
-                  ['nombre', p.nombre.slice(0, 255)],
-                  ['precio', Number(p.precio || 0)],
-                  ['unidad', (p.unidad || 'NIU').slice(0, 3)],
-                  ['cantidad_presentacion', Math.max(1, Number(p.cantidadPresentacion || 1))],
-                  ['stock_actual', Number(p.stockActual || 0)],
-                  ['descripcion', p.descripcion || ''],
-                  ['categoria', (p.categoria || '').slice(0, 100)],
-                  ['imagen', (p.imagen || '').slice(0, 255)],
-                  ['estado', p.estado ? 1 : 0],
-                ];
-                const fieldValues = allProductFields.filter(([k]) => cols.has(k));
-
-                if (fieldValues.length >= 2) {
-                  const colSql = fieldValues.map(([k]) => `\`${k}\``).join(', ');
-                  const placeholders = fieldValues.map(() => '?').join(', ');
-                  const updates = fieldValues
-                    .filter(([k]) => k !== 'codigo')
-                    .map(([k]) => `\`${k}\` = VALUES(\`${k}\`)`)
-                    .join(', ');
-                  try {
-                    await conn.query(
-                      `INSERT INTO producto (${colSql}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updates}`,
-                      fieldValues.map(([, v]) => v)
-                    );
-                    counts.producto += 1;
-                  } catch (rowErr) {
-                    errors.push(`producto#${p.id}: ${sanitizeMysqlError(rowErr)}`);
-                  }
-                }
-              }
-            }
-          } catch (tblErr) {
-            errors.push(`producto: ${sanitizeMysqlError(tblErr)}`);
-          }
-
-          // 6. CLIENTE
+          // =================================================================
+          // C. CLIENTES, PROVEEDORES, TRANSPORTISTAS, CONDUCTORES, VEHÍCULOS
+          // =================================================================
+          counts.cliente = 0;
+          const clienteIdByDoc = new Map<string, number>();
           try {
             const cols = await getCols('cliente');
             if (cols.size > 0) {
               for (const c of snapshot.clientes) {
                 try {
-                  await conn.query(
-                    `INSERT INTO cliente (id, tipodoc, nrodoc, razon_social, direccion, ubigeo, telefono, email)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE
-                       tipodoc = VALUES(tipodoc),
-                       nrodoc = VALUES(nrodoc),
-                       razon_social = VALUES(razon_social),
-                       direccion = VALUES(direccion),
-                       ubigeo = VALUES(ubigeo),
-                       telefono = VALUES(telefono),
-                       email = VALUES(email)`,
-                    [
-                      c.id,
-                      (c.tipodoc || '1').slice(0, 1),
-                      c.nrodoc.slice(0, 15),
-                      c.razonSocial.slice(0, 150),
-                      (c.direccion || '').slice(0, 200),
-                      (c.ubigeo || '').slice(0, 6) || null,
-                      (c.telefono || '').slice(0, 20),
-                      (c.email || '').slice(0, 100),
-                    ]
-                  );
+                  await upsertDynamic('cliente', cols, ['id'], [
+                    ['id', c.id],
+                    ['tipodoc', (c.tipodoc || '1').slice(0, 1)],
+                    ['nrodoc', c.nrodoc.slice(0, 15)],
+                    ['razon_social', c.razonSocial.slice(0, 150)],
+                    ['direccion', (c.direccion || '').slice(0, 200)],
+                    ['ubigeo', (c.ubigeo || '').slice(0, 6) || null],
+                    ['telefono', (c.telefono || '').slice(0, 20)],
+                    ['email', (c.email || '').slice(0, 100)],
+                  ]);
                   counts.cliente += 1;
+                  if (c.nrodoc) clienteIdByDoc.set(c.nrodoc.trim(), c.id);
                 } catch (rowErr) {
                   errors.push(`cliente#${c.id}: ${sanitizeMysqlError(rowErr)}`);
                 }
@@ -1241,32 +1630,21 @@ class MysqlPersistenceManager {
             errors.push(`cliente: ${sanitizeMysqlError(tblErr)}`);
           }
 
-          // 7. PROVEEDOR
+          counts.proveedor = 0;
           try {
             const cols = await getCols('proveedor');
             if (cols.size > 0) {
               for (const pr of snapshot.proveedores) {
                 try {
-                  await conn.query(
-                    `INSERT INTO proveedor (id, tipo_documento, documento, nombre, direccion, telefono, email)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE
-                       tipo_documento = VALUES(tipo_documento),
-                       documento = VALUES(documento),
-                       nombre = VALUES(nombre),
-                       direccion = VALUES(direccion),
-                       telefono = VALUES(telefono),
-                       email = VALUES(email)`,
-                    [
-                      pr.id,
-                      (pr.tipodoc || '6').slice(0, 1),
-                      pr.documento.slice(0, 15),
-                      pr.nombre.slice(0, 255),
-                      (pr.direccion || '').slice(0, 255),
-                      (pr.telefono || '').slice(0, 20),
-                      (pr.email || '').slice(0, 100),
-                    ]
-                  );
+                  await upsertDynamic('proveedor', cols, ['id'], [
+                    ['id', pr.id],
+                    ['tipo_documento', (pr.tipodoc || '6').slice(0, 1)],
+                    ['documento', pr.documento.slice(0, 15)],
+                    ['nombre', pr.nombre.slice(0, 255)],
+                    ['direccion', (pr.direccion || '').slice(0, 255)],
+                    ['telefono', (pr.telefono || '').slice(0, 20)],
+                    ['email', (pr.email || '').slice(0, 100)],
+                  ]);
                   counts.proveedor += 1;
                 } catch (rowErr) {
                   errors.push(`proveedor#${pr.id}: ${sanitizeMysqlError(rowErr)}`);
@@ -1277,8 +1655,981 @@ class MysqlPersistenceManager {
             errors.push(`proveedor: ${sanitizeMysqlError(tblErr)}`);
           }
 
-          // 8. CAJA SESIONES & CAJA MOVIMIENTOS
+          counts.transportista = 0;
           try {
+            const cols = await getCols('transportista');
+            if (cols.size > 0) {
+              for (const tr of snapshot.transportistas) {
+                try {
+                  await upsertDynamic('transportista', cols, ['id'], [
+                    ['id', tr.id],
+                    ['ruc', tr.ruc.slice(0, 11)],
+                    ['razon_social', tr.razonSocial.slice(0, 255)],
+                    ['registro_mtc', (tr.registroMtc || '').slice(0, 20)],
+                    ['telefono', (tr.telefono || '').slice(0, 30)],
+                    ['estado', 1],
+                  ]);
+                  counts.transportista += 1;
+                } catch (rowErr) {
+                  errors.push(`transportista#${tr.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`transportista: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          counts.conductores = 0;
+          const placasSet = new Set<string>();
+          try {
+            const cols = await getCols('conductores');
+            if (cols.size > 0) {
+              for (const cd of snapshot.conductores) {
+                const cleanPlaca = (cd.placa || '').trim().toUpperCase().slice(0, 10);
+                if (cleanPlaca) placasSet.add(cleanPlaca);
+                try {
+                  await upsertDynamic('conductores', cols, ['id'], [
+                    ['id', cd.id],
+                    ['tipo_doc', (cd.tipoDoc || '1').slice(0, 1)],
+                    ['nro_doc', cd.nroDoc.slice(0, 15)],
+                    ['nombre', cd.nombre.slice(0, 255)],
+                    ['licencia', (cd.licencia || 'SIN-LIC').slice(0, 20)],
+                    ['placa', cleanPlaca || null],
+                  ]);
+                  counts.conductores += 1;
+                } catch (rowErr) {
+                  errors.push(`conductores#${cd.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`conductores: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          for (const g of snapshot.guias) {
+            const p = (g.vehiculoPlaca || '').trim().toUpperCase().slice(0, 10);
+            if (p) placasSet.add(p);
+          }
+
+          counts.vehiculos = 0;
+          try {
+            const cols = await getCols('vehiculos');
+            if (cols.size > 0) {
+              for (const placa of placasSet) {
+                try {
+                  await conn.query(
+                    `INSERT INTO vehiculos (placa) VALUES (?) ON DUPLICATE KEY UPDATE placa = VALUES(placa)`,
+                    [placa]
+                  );
+                  counts.vehiculos += 1;
+                } catch (rowErr) {
+                  errors.push(`vehiculos@${placa}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`vehiculos: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // =================================================================
+          // D. PRODUCTO, STOCK_LOCAL, TIENDA_PRODUCTO_META & TIENDA_CONFIG
+          // =================================================================
+          counts.producto = 0;
+          try {
+            const cols = await getCols('producto');
+            if (cols.size > 0) {
+              for (const p of snapshot.productos) {
+                try {
+                  const ok = await upsertDynamic('producto', cols, ['codigo'], [
+                    ['codigo', p.id],
+                    ['codigointerno', p.sku.slice(0, 50)],
+                    ['nombre', p.nombre.slice(0, 255)],
+                    ['precio', Number(p.precio || 0)],
+                    ['unidad', (p.unidad || 'NIU').slice(0, 3)],
+                    ['cantidad_presentacion', Math.max(1, Number(p.cantidadPresentacion || 1))],
+                    ['stock_actual', Number(p.stockActual || 0)],
+                    ['descripcion', p.descripcion || ''],
+                    ['categoria', (p.categoria || '').slice(0, 100)],
+                    ['imagen', (p.imagen || '').slice(0, 255)],
+                    ['estado', p.estado ? 1 : 0],
+                  ]);
+                  if (ok) counts.producto += 1;
+                } catch (rowErr) {
+                  errors.push(`producto#${p.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`producto: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          const validProductoIds = new Set<number>();
+          const productoIdBySku = new Map<string, number>();
+          try {
+            const [prodRows] = await conn.query<RowDataPacket[]>(
+              'SELECT codigo, codigointerno FROM producto'
+            );
+            for (const r of prodRows) {
+              const cid = Number(r.codigo);
+              validProductoIds.add(cid);
+              if (r.codigointerno) productoIdBySku.set(String(r.codigointerno), cid);
+            }
+          } catch {
+            // ignore
+          }
+
+          const resolveMysqlProductId = (sqliteProductId: number, sku?: string): number | null => {
+            if (validProductoIds.has(sqliteProductId)) return sqliteProductId;
+            if (sku && productoIdBySku.has(sku)) return productoIdBySku.get(sku)!;
+            return null;
+          };
+
+          // STOCK_LOCAL & TIENDA_PRODUCTO_META
+          counts.stock_local = 0;
+          counts.tienda_producto_meta = 0;
+          try {
+            const stockCols = await getCols('stock_local');
+            const metaCols = await getCols('tienda_producto_meta');
+            for (const p of snapshot.productos) {
+              const mysqlProdId = resolveMysqlProductId(p.id, p.sku);
+              if (!mysqlProdId) continue;
+
+              if (stockCols.size > 0 && fallbackLocalId !== null) {
+                try {
+                  await upsertDynamic('stock_local', stockCols, ['producto_id', 'local_id'], [
+                    ['producto_id', mysqlProdId],
+                    ['local_id', fallbackLocalId],
+                    ['stock', Number(p.stockActual || 0)],
+                  ]);
+                  counts.stock_local += 1;
+                } catch (rowErr) {
+                  errors.push(`stock_local#${mysqlProdId}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+
+              if (metaCols.size > 0) {
+                try {
+                  await upsertDynamic('tienda_producto_meta', metaCols, ['producto_codigo'], [
+                    ['producto_codigo', mysqlProdId],
+                    ['brand', (p.brand || 'Mercova').slice(0, 100)],
+                    ['compare_at_price', p.compareAtPrice != null ? Number(p.compareAtPrice) : null],
+                    ['shipping_label', (p.shippingLabel || 'Envío gratis 24h').slice(0, 120)],
+                    ['specs_json', p.specsJson || '[]'],
+                    ['variants_json', p.variantsJson || '[]'],
+                    ['featured', p.featured ? 1 : 0],
+                  ]);
+                  counts.tienda_producto_meta += 1;
+                } catch (rowErr) {
+                  errors.push(`tienda_producto_meta#${mysqlProdId}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`stock_meta: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // TIENDA_CONFIG
+          counts.tienda_config = 0;
+          try {
+            const cols = await getCols('tienda_config');
+            if (cols.size > 0) {
+              for (const st of snapshot.settings) {
+                if (!st.key) continue;
+                try {
+                  await upsertDynamic('tienda_config', cols, ['setting_key'], [
+                    ['setting_key', st.key.slice(0, 80)],
+                    ['setting_value', st.value ?? ''],
+                  ]);
+                  counts.tienda_config += 1;
+                } catch (rowErr) {
+                  errors.push(`tienda_config@${st.key}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`tienda_config: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // =================================================================
+          // E. VENTAS, DETALLE, FORMAS DE PAGO & TRACKING EN VIVO
+          // =================================================================
+          counts.venta = 0;
+          try {
+            const cols = await getCols('venta');
+            if (cols.size > 0) {
+              for (const o of snapshot.orders) {
+                const codCliente = o.docNumber ? clienteIdByDoc.get(o.docNumber.trim()) ?? null : null;
+                const safeEntregaTipo =
+                  o.deliveryType.toUpperCase() === 'LOCAL' ? 'LOCAL' : 'DELIVERY';
+                const safeLocalId =
+                  o.pickupLocalId && validLocalIds.has(o.pickupLocalId)
+                    ? o.pickupLocalId
+                    : fallbackLocalId;
+                const safeEntregaLocalId =
+                  o.pickupLocalId && validLocalIds.has(o.pickupLocalId) ? o.pickupLocalId : null;
+                const xmlB64 =
+                  o.xmlContent && o.xmlContent.length <= 500_000
+                    ? Buffer.from(o.xmlContent, 'utf8').toString('base64')
+                    : null;
+
+                try {
+                  await upsertDynamic('venta', cols, ['id'], [
+                    ['id', o.id],
+                    ['idemisor', 1],
+                    ['tipocomp', (o.tipocomp || '10').slice(0, 2)],
+                    ['serie', (o.serie || 'P001').slice(0, 4)],
+                    ['correlativo', Number(o.correlativo || o.id)],
+                    ['fecha_emision', toMysqlDate(o.createdAt)],
+                    ['codmoneda', 'PEN'],
+                    ['op_gravadas', Number(o.opGravadas || 0)],
+                    ['igv', Number(o.igvAmount || 0)],
+                    ['total', Number(o.total || 0)],
+                    ['codcliente', codCliente],
+                    ['nombrexml', (o.xmlFilename || '').slice(0, 100) || null],
+                    ['xmlbase64', xmlB64],
+                    ['forma_pago', (o.paymentMethod || 'Contado').slice(0, 50)],
+                    ['monto_pendiente', Number(o.balanceDue || 0)],
+                    ['estado_sunat', (o.estadoSunat || 'pendiente').slice(0, 20)],
+                    ['es_proforma', o.tipocomp === '10' ? 1 : 0],
+                    ['tipo_destino', (o.receiptType || '03').slice(0, 2)],
+                    ['venta_convertida_id', o.ventaConvertidaId],
+                    ['proforma_origen_id', o.proformaOrigenId],
+                    ['local_id', safeLocalId],
+                    ['entrega_tipo', safeEntregaTipo],
+                    ['entrega_local_id', safeEntregaLocalId],
+                    ['entrega_detalle', (o.shippingAddress || '').slice(0, 255)],
+                    ['pago_verificado', o.pagoVerificado ? 1 : 0],
+                  ]);
+                  counts.venta += 1;
+                } catch (rowErr) {
+                  errors.push(`venta#${o.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`venta: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          const validVentaIds = new Set<number>();
+          try {
+            const [ventaRows] = await conn.query<RowDataPacket[]>('SELECT id FROM venta');
+            for (const r of ventaRows) validVentaIds.add(Number(r.id));
+          } catch {
+            // ignore
+          }
+
+          // DETALLE DE VENTAS
+          counts.detalle = 0;
+          try {
+            const cols = await getCols('detalle');
+            if (cols.size > 0) {
+              const itemIndexByOrder = new Map<number, number>();
+              for (const it of snapshot.orderItems) {
+                if (!validVentaIds.has(it.orderId)) continue;
+                const itemIdx = (itemIndexByOrder.get(it.orderId) || 0) + 1;
+                itemIndexByOrder.set(it.orderId, itemIdx);
+                const qty = Number(it.quantity || 1);
+                const precioUnit = Number(it.unitPrice || 0);
+                const valorUnit = Number((precioUnit / 1.18).toFixed(4));
+                const importeTotal = Number((precioUnit * qty).toFixed(2));
+                const valorTotal = Number((importeTotal / 1.18).toFixed(2));
+                const igvVal = Number((importeTotal - valorTotal).toFixed(2));
+                const factor = Math.max(1, Number(it.unitFactor || 1));
+                const cantBase = Number(it.baseQuantity || qty * factor);
+
+                try {
+                  await upsertDynamic('detalle', cols, ['id'], [
+                    ['id', it.id],
+                    ['idventa', it.orderId],
+                    ['item', itemIdx],
+                    ['idproducto', it.productId],
+                    ['cantidad', qty],
+                    ['valor_unitario', valorUnit],
+                    ['precio_unitario', precioUnit],
+                    ['igv', igvVal],
+                    ['porcentaje_igv', 18],
+                    ['valor_total', valorTotal],
+                    ['importe_total', importeTotal],
+                    ['unidad', (it.unitCode || 'NIU').slice(0, 3)],
+                    ['factor_unidad', factor],
+                    ['cantidad_base', cantBase],
+                  ]);
+                  counts.detalle += 1;
+                } catch (rowErr) {
+                  errors.push(`detalle#${it.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`detalle: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // VENTA_FORMAS_PAGO
+          counts.venta_formas_pago = 0;
+          try {
+            const cols = await getCols('venta_formas_pago');
+            if (cols.size > 0) {
+              for (const fp of snapshot.ventaFormasPago) {
+                if (!validVentaIds.has(fp.orderId)) continue;
+                try {
+                  await upsertDynamic('venta_formas_pago', cols, ['id'], [
+                    ['id', fp.id],
+                    ['venta_id', fp.orderId],
+                    ['forma', (fp.forma || 'Efectivo').slice(0, 40)],
+                    ['monto', Number(fp.monto || 0)],
+                    ['nro_operacion', (fp.nroOperacion || '').slice(0, 60) || null],
+                  ]);
+                  counts.venta_formas_pago += 1;
+                } catch (rowErr) {
+                  errors.push(`venta_formas_pago#${fp.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`venta_formas_pago: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // TIENDA_TRACKING & TIENDA_TRACKING_EVENTOS
+          counts.tienda_tracking = 0;
+          try {
+            const cols = await getCols('tienda_tracking');
+            if (cols.size > 0) {
+              for (const o of snapshot.orders) {
+                if (!validVentaIds.has(o.id) || !o.trackingCode) continue;
+                try {
+                  await upsertDynamic('tienda_tracking', cols, ['venta_id'], [
+                    ['venta_id', o.id],
+                    ['tracking_code', o.trackingCode.slice(0, 40)],
+                    ['status', normalizeTrackingStatus(o.status)],
+                    ['courier', (o.courier || 'Mercova Express GPS').slice(0, 120)],
+                    ['estimated_delivery', (o.estimatedDelivery || '').slice(0, 120)],
+                    ['shipping_district', (o.shippingDistrict || '').slice(0, 120)],
+                    ['shipping_reference', (o.shippingReference || '').slice(0, 255)],
+                    ['payment_method', (o.paymentMethod || 'contra_entrega').slice(0, 30)],
+                    ['payment_details', (o.paymentDetails || '').slice(0, 255)],
+                    ['shipping_cost', Number(o.shippingCost || 0)],
+                    ['paid_upfront', Number(o.paidUpfront || 0)],
+                    ['balance_due', Number(o.balanceDue || 0)],
+                  ]);
+                  counts.tienda_tracking += 1;
+                } catch (rowErr) {
+                  errors.push(`tienda_tracking#${o.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`tienda_tracking: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          counts.tienda_tracking_eventos = 0;
+          try {
+            const cols = await getCols('tienda_tracking_eventos');
+            if (cols.size > 0) {
+              for (const ev of snapshot.trackingEvents) {
+                if (!validVentaIds.has(ev.orderId)) continue;
+                try {
+                  await upsertDynamic('tienda_tracking_eventos', cols, ['id'], [
+                    ['id', ev.id],
+                    ['venta_id', ev.orderId],
+                    ['status', normalizeTrackingStatus(ev.status)],
+                    ['title', (ev.title || 'Actualización').slice(0, 180)],
+                    ['location', (ev.location || 'Lima').slice(0, 180)],
+                    ['description', (ev.description || '').slice(0, 500)],
+                    ['courier', (ev.courier || 'Mercova Express').slice(0, 120)],
+                    ['progress_percent', Math.max(0, Math.min(100, Math.round(ev.progressPercent || 0)))],
+                    ['timestamp', toMysqlDateTime(ev.timestamp)],
+                  ]);
+                  counts.tienda_tracking_eventos += 1;
+                } catch (rowErr) {
+                  errors.push(`tienda_tracking_eventos#${ev.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`tienda_tracking_eventos: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // =================================================================
+          // F. CRÉDITOS, CUOTAS Y PAGOS
+          // =================================================================
+          counts.credito = 0;
+          try {
+            const cols = await getCols('credito');
+            if (cols.size > 0) {
+              for (const cr of snapshot.creditos) {
+                const rawFrec = (cr.frecuencia || 'mensual').toLowerCase();
+                const safeFrec = ['semanal', 'quincenal', 'mensual'].includes(rawFrec)
+                  ? rawFrec
+                  : 'mensual';
+                const rawEst = (cr.estado || 'activo').toLowerCase();
+                const safeEst = ['activo', 'pagado', 'anulado'].includes(rawEst) ? rawEst : 'activo';
+                try {
+                  await upsertDynamic('credito', cols, ['id'], [
+                    ['id', cr.id],
+                    ['id_venta', cr.orderId],
+                    ['fecha_credito', toMysqlDate(cr.fechaCredito)],
+                    ['monto_total', Number(cr.montoTotal || 0)],
+                    ['cuota_inicial', Number(cr.cuotaInicial || 0)],
+                    ['saldo_pendiente', Number(cr.saldoPendiente || 0)],
+                    ['moneda', (cr.moneda || 'PEN').slice(0, 3)],
+                    ['frecuencia', safeFrec],
+                    ['num_cuotas', Math.max(1, Number(cr.numCuotas || 1))],
+                    ['estado', safeEst],
+                  ]);
+                  counts.credito += 1;
+                } catch (rowErr) {
+                  errors.push(`credito#${cr.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`credito: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          counts.cuota_credito = 0;
+          try {
+            const cols = await getCols('cuota_credito');
+            if (cols.size > 0) {
+              for (const cc of snapshot.cuotasCredito) {
+                const rawEst = (cc.estado || 'pendiente').toLowerCase();
+                const safeEst = ['pendiente', 'pagada', 'amortizada', 'anulada'].includes(rawEst)
+                  ? rawEst
+                  : 'pendiente';
+                try {
+                  await upsertDynamic('cuota_credito', cols, ['id'], [
+                    ['id', cc.id],
+                    ['id_credito', cc.creditoId],
+                    ['numero', Number(cc.numero || 1)],
+                    ['fecha_vencimiento', toMysqlDate(cc.fechaVencimiento)],
+                    ['monto', Number(cc.monto || 0)],
+                    ['saldo_restante', Number(cc.saldoRestante || 0)],
+                    ['estado', safeEst],
+                  ]);
+                  counts.cuota_credito += 1;
+                } catch (rowErr) {
+                  errors.push(`cuota_credito#${cc.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`cuota_credito: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          counts.pagos_recibidos = 0;
+          counts.pagos = 0;
+          try {
+            const prCols = await getCols('pagos_recibidos');
+            const pgCols = await getCols('pagos');
+            for (const p of snapshot.pagosRecibidos) {
+              const rawTipo = (p.tipo || 'CONTADO').toUpperCase();
+              const prTipo =
+                rawTipo === 'CONTADO'
+                  ? 'contado'
+                  : rawTipo === 'ADELANTO' || rawTipo === 'CUOTA_INICIAL'
+                    ? 'adelanto'
+                    : 'cuota';
+              const pgTipo =
+                rawTipo === 'CONTADO'
+                  ? 'contado'
+                  : rawTipo === 'ADELANTO' || rawTipo === 'CUOTA_INICIAL'
+                    ? 'cuota_inicial'
+                    : rawTipo === 'AMORTIZACION'
+                      ? 'amortizacion'
+                      : 'cuota_completa';
+              const rawEst = (p.estado || 'activo').toLowerCase();
+              const pgEstado =
+                rawEst === 'anulado' ? 'anulado' : rawEst === 'eliminado' ? 'eliminado' : 'activo';
+
+              if (prCols.size > 0) {
+                try {
+                  await upsertDynamic('pagos_recibidos', prCols, ['id'], [
+                    ['id', p.id],
+                    ['id_venta', p.orderId],
+                    ['fecha_pago', toMysqlDate(p.fechaPago)],
+                    ['monto', Number(p.monto || 0)],
+                    ['tipo_pago', prTipo],
+                    ['metodo_pago', (p.metodoPago || 'Efectivo').slice(0, 40)],
+                    ['comprobante', (p.comprobanteRef || '').slice(0, 50) || null],
+                    ['cliente_nombre', (p.clienteNombre || '').slice(0, 255)],
+                    ['cliente_doc', (p.clienteDoc || '').slice(0, 20)],
+                    ['moneda', (p.moneda || 'PEN').slice(0, 3)],
+                    ['observacion', p.observacion || ''],
+                  ]);
+                  counts.pagos_recibidos += 1;
+                } catch (rowErr) {
+                  errors.push(`pagos_recibidos#${p.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+
+              if (pgCols.size > 0) {
+                try {
+                  await upsertDynamic('pagos', pgCols, ['id'], [
+                    ['id', p.id],
+                    ['id_venta', p.orderId],
+                    ['id_credito', p.creditoId],
+                    ['id_cuota_credito', p.cuotaId],
+                    ['fecha_pago', toMysqlDate(p.fechaPago)],
+                    ['monto', Number(p.monto || 0)],
+                    ['tipo_pago', pgTipo],
+                    ['comprobante', (p.comprobanteRef || '').slice(0, 50) || null],
+                    ['cliente_nombre', (p.clienteNombre || '').slice(0, 255)],
+                    ['cliente_doc', (p.clienteDoc || '').slice(0, 20)],
+                    ['moneda', (p.moneda || 'PEN').slice(0, 3)],
+                    ['observacion', p.observacion || ''],
+                    ['estado', pgEstado],
+                  ]);
+                  counts.pagos += 1;
+                } catch (rowErr) {
+                  errors.push(`pagos#${p.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`pagos: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // =================================================================
+          // G. COMPRAS, KARDEX Y TRASLADOS
+          // =================================================================
+          counts.compra = 0;
+          try {
+            const cols = await getCols('compra');
+            if (cols.size > 0) {
+              for (const cp of snapshot.compras) {
+                const safeLocalId = validLocalIds.has(cp.localId) ? cp.localId : fallbackLocalId;
+                try {
+                  await upsertDynamic('compra', cols, ['id'], [
+                    ['id', cp.id],
+                    ['tipo_documento', (cp.tipoDocumento || 'FACTURA').slice(0, 20)],
+                    ['serie', (cp.serie || '').slice(0, 10)],
+                    ['numero', (cp.numero || '').slice(0, 20)],
+                    ['fecha_emision', toMysqlDate(cp.fechaEmision)],
+                    ['proveedor_id', cp.proveedorId],
+                    ['proveedor_nombre', (cp.proveedorNombre || '').slice(0, 255)],
+                    ['proveedor_doc', (cp.proveedorDoc || '').slice(0, 20)],
+                    ['moneda', (cp.moneda || 'PEN').slice(0, 3)],
+                    ['total_gravadas', Number(cp.totalGravadas || 0)],
+                    ['igv', Number(cp.igv || 0)],
+                    ['total', Number(cp.total || 0)],
+                    ['observaciones', cp.observaciones || ''],
+                    ['local_id', safeLocalId],
+                  ]);
+                  counts.compra += 1;
+                } catch (rowErr) {
+                  errors.push(`compra#${cp.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`compra: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          counts.compra_detalle = 0;
+          try {
+            const cols = await getCols('compra_detalle');
+            if (cols.size > 0) {
+              for (const cd of snapshot.compraDetalle) {
+                try {
+                  await upsertDynamic('compra_detalle', cols, ['id'], [
+                    ['id', cd.id],
+                    ['compra_id', cd.compraId],
+                    ['producto_id', cd.productId],
+                    ['cantidad', Number(cd.cantidad || 0)],
+                    ['precio_unitario', Number(cd.precioSinIgv || 0)],
+                    ['precio_con_igv', Number(cd.precioConIgv || 0)],
+                    ['igv', Number(cd.igv || 0)],
+                    ['total', Number(cd.total || 0)],
+                    ['unidad', 'NIU'],
+                    ['factor_unidad', 1],
+                    ['cantidad_base', Number(cd.cantidad || 0)],
+                  ]);
+                  counts.compra_detalle += 1;
+                } catch (rowErr) {
+                  errors.push(`compra_detalle#${cd.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`compra_detalle: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          counts.kardex_movimientos = 0;
+          try {
+            const cols = await getCols('kardex_movimientos');
+            if (cols.size > 0) {
+              for (const km of snapshot.kardex) {
+                const safeTipo =
+                  km.tipoMovimiento.toUpperCase() === 'SALIDA' ? 'SALIDA' : 'ENTRADA';
+                const safeLocalId = validLocalIds.has(km.localId) ? km.localId : fallbackLocalId;
+                try {
+                  await upsertDynamic('kardex_movimientos', cols, ['id'], [
+                    ['id', km.id],
+                    ['product_id', km.productId],
+                    ['local_id', safeLocalId ?? 1],
+                    ['tipo_movimiento', safeTipo],
+                    ['origen', (km.origen || 'SISTEMA').slice(0, 40)],
+                    ['documento_ref', (km.documentoRef || '').slice(0, 60)],
+                    ['detalle', (km.detalle || '').slice(0, 255)],
+                    ['cantidad', Number(km.cantidad || 0)],
+                    ['costo_unitario', Number(km.costoUnitario || 0)],
+                    ['saldo_posterior', Number(km.saldoPosterior || 0)],
+                  ]);
+                  counts.kardex_movimientos += 1;
+                } catch (rowErr) {
+                  errors.push(`kardex#${km.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`kardex_movimientos: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          counts.traslado = 0;
+          try {
+            const cols = await getCols('traslado');
+            if (cols.size > 0) {
+              for (const t of snapshot.traslados) {
+                if (!validLocalIds.has(t.origenLocalId) || !validLocalIds.has(t.destinoLocalId)) {
+                  continue;
+                }
+                const safeEst = t.estado.toUpperCase() === 'ANULADO' ? 'ANULADO' : 'ACTIVO';
+                try {
+                  await upsertDynamic('traslado', cols, ['id'], [
+                    ['id', t.id],
+                    ['fecha', toMysqlDate(t.fecha)],
+                    ['local_origen_id', t.origenLocalId],
+                    ['local_destino_id', t.destinoLocalId],
+                    ['observacion', (t.observaciones || '').slice(0, 255)],
+                    ['estado', safeEst],
+                  ]);
+                  counts.traslado += 1;
+                } catch (rowErr) {
+                  errors.push(`traslado#${t.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`traslado: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          const validTrasladoIds = new Set<number>();
+          try {
+            const [trRows] = await conn.query<RowDataPacket[]>('SELECT id FROM traslado');
+            for (const r of trRows) validTrasladoIds.add(Number(r.id));
+          } catch {
+            // ignore
+          }
+
+          counts.traslado_detalle = 0;
+          try {
+            const cols = await getCols('traslado_detalle');
+            if (cols.size > 0) {
+              for (const td of snapshot.trasladoDetalle) {
+                const mysqlProdId = resolveMysqlProductId(td.productId);
+                if (!validTrasladoIds.has(td.trasladoId) || !mysqlProdId) continue;
+                try {
+                  await upsertDynamic('traslado_detalle', cols, ['id'], [
+                    ['id', td.id],
+                    ['traslado_id', td.trasladoId],
+                    ['producto_id', mysqlProdId],
+                    ['cantidad', Number(td.cantidad || 0)],
+                    ['unidad', 'NIU'],
+                  ]);
+                  counts.traslado_detalle += 1;
+                } catch (rowErr) {
+                  errors.push(`traslado_detalle#${td.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`traslado_detalle: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // =================================================================
+          // H. GUÍAS DE REMISIÓN Y NOTAS DE CRÉDITO SUNAT
+          // =================================================================
+          counts.guia_remision = 0;
+          const emisorRuc = (snapshot.emisor?.ruc || '20601234567').slice(0, 11);
+          const emisorRazon = (snapshot.emisor?.razonSocial || 'EMISOR').slice(0, 255);
+          try {
+            const cols = await getCols('guia_remision');
+            if (cols.size > 0) {
+              for (const g of snapshot.guias) {
+                const safeMod =
+                  g.modalidadTransporte.toUpperCase() === 'PUBLICO' ? 'PUBLICO' : 'PRIVADO';
+                const xmlB64 =
+                  g.xmlContent && g.xmlContent.length <= 500_000
+                    ? Buffer.from(g.xmlContent, 'utf8').toString('base64')
+                    : null;
+                try {
+                  await upsertDynamic('guia_remision', cols, ['id'], [
+                    ['id', g.id],
+                    ['idemisor', 1],
+                    ['serie', (g.serie || 'T001').slice(0, 4)],
+                    ['correlativo', Number(g.correlativo || g.id)],
+                    ['fecha_emision', toMysqlDate(g.fechaEmision)],
+                    ['hora_emision', toMysqlTime(g.horaEmision)],
+                    ['codmotivo', (g.codmotivo || '01').slice(0, 5)],
+                    ['descripcion_motivo', (g.descripcionMotivo || 'Venta').slice(0, 255)],
+                    ['modalidad_transporte', safeMod],
+                    ['fecha_traslado', toMysqlDate(g.fechaTraslado)],
+                    ['peso_total', Number(g.pesoTotal || 1)],
+                    ['unidad_peso', (g.unidadPeso || 'KGM').slice(0, 3)],
+                    ['num_bultos', g.numBultos],
+                    ['ruc_remitente', emisorRuc],
+                    ['razon_social_remitente', emisorRazon],
+                    ['tipodoc_destinatario', (g.tipodocDestinatario || '6').slice(0, 1)],
+                    ['ruc_destinatario', (g.rucDestinatario || '').slice(0, 15)],
+                    ['razon_social_destinatario', (g.razonSocialDestinatario || '').slice(0, 255)],
+                    ['ubigeo_partida', (g.ubigeoPartida || '150101').slice(0, 6)],
+                    ['direccion_partida', (g.direccionPartida || '').slice(0, 255)],
+                    ['ubigeo_llegada', (g.ubigeoLlegada || '150101').slice(0, 6)],
+                    ['direccion_llegada', (g.direccionLlegada || '').slice(0, 255)],
+                    ['doc_referencia_tipo', (g.docReferenciaTipo || '').slice(0, 2) || null],
+                    ['doc_referencia_serie', (g.docReferenciaSerie || '').slice(0, 4) || null],
+                    ['doc_referencia_numero', g.docReferenciaNumero],
+                    ['transportista_ruc', (g.transportistaRuc || '').slice(0, 11) || null],
+                    ['transportista_razon_social', (g.transportistaRazonSocial || '').slice(0, 255) || null],
+                    ['vehiculo_placa', (g.vehiculoPlaca || '').slice(0, 10) || null],
+                    ['conductor_tipo_doc', (g.conductorTipoDoc || '').slice(0, 1) || null],
+                    ['conductor_nro_doc', (g.conductorNroDoc || '').slice(0, 15) || null],
+                    ['conductor_nombre', (g.conductorNombre || '').slice(0, 255) || null],
+                    ['conductor_licencia', (g.conductorLicencia || '').slice(0, 20) || null],
+                    ['estado_sunat', (g.estadoSunat || 'aceptada').slice(0, 20)],
+                    ['nombrexml', (g.xmlFilename || '').slice(0, 100) || null],
+                    ['xmlbase64', xmlB64],
+                  ]);
+                  counts.guia_remision += 1;
+                } catch (rowErr) {
+                  errors.push(`guia_remision#${g.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`guia_remision: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          const validGuiaIds = new Set<number>();
+          try {
+            const [gRows] = await conn.query<RowDataPacket[]>('SELECT id FROM guia_remision');
+            for (const r of gRows) validGuiaIds.add(Number(r.id));
+          } catch {
+            // ignore
+          }
+
+          counts.guia_remision_detalle = 0;
+          try {
+            const cols = await getCols('guia_remision_detalle');
+            if (cols.size > 0) {
+              for (const gd of snapshot.guiaDetalle) {
+                if (!validGuiaIds.has(gd.guiaId)) continue;
+                try {
+                  await upsertDynamic('guia_remision_detalle', cols, ['id'], [
+                    ['id', gd.id],
+                    ['guia_id', gd.guiaId],
+                    ['item', Number(gd.item || 1)],
+                    ['codigo_producto', (gd.codigoProducto || 'ITEM').slice(0, 30)],
+                    ['descripcion', (gd.descripcion || '').slice(0, 255)],
+                    ['cantidad', Number(gd.cantidad || 1)],
+                    ['unidad', (gd.unidad || 'NIU').slice(0, 3)],
+                  ]);
+                  counts.guia_remision_detalle += 1;
+                } catch (rowErr) {
+                  errors.push(`guia_remision_detalle#${gd.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`guia_remision_detalle: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          counts.nota_credito = 0;
+          try {
+            const cols = await getCols('nota_credito');
+            if (cols.size > 0) {
+              for (const nc of snapshot.notasCredito) {
+                const codCliente = nc.docNumber
+                  ? clienteIdByDoc.get(nc.docNumber.trim()) ?? null
+                  : null;
+                try {
+                  await upsertDynamic('nota_credito', cols, ['id'], [
+                    ['id', nc.id],
+                    ['idemisor', 1],
+                    ['tipocomp', '07'],
+                    ['serie', (nc.serie || 'FC01').slice(0, 4)],
+                    ['correlativo', Number(nc.correlativo || nc.id)],
+                    ['fecha_emision', toMysqlDate(nc.fechaEmision)],
+                    ['codmoneda', (nc.codmoneda || 'PEN').slice(0, 3)],
+                    ['op_gravadas', Number(nc.opGravadas || 0)],
+                    ['igv', Number(nc.igv || 0)],
+                    ['total', Number(nc.total || 0)],
+                    ['codcliente', codCliente],
+                    ['tipocomp_ref', (nc.tipocompRef || '03').slice(0, 2)],
+                    ['serie_ref', (nc.serieRef || 'B001').slice(0, 4)],
+                    ['correlativo_ref', Number(nc.correlativoRef || 1)],
+                    ['codmotivo', (nc.codmotivo || '01').slice(0, 5)],
+                    ['nombrexml', (nc.xmlFilename || '').slice(0, 100) || null],
+                  ]);
+                  counts.nota_credito += 1;
+                } catch (rowErr) {
+                  errors.push(`nota_credito#${nc.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`nota_credito: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          const validNotaCreditoIds = new Set<number>();
+          try {
+            const [ncRows] = await conn.query<RowDataPacket[]>('SELECT id FROM nota_credito');
+            for (const r of ncRows) validNotaCreditoIds.add(Number(r.id));
+          } catch {
+            // ignore
+          }
+
+          counts.nota_credito_detalle = 0;
+          try {
+            const cols = await getCols('nota_credito_detalle');
+            if (cols.size > 0) {
+              for (const ncd of snapshot.notaCreditoDetalle) {
+                if (!validNotaCreditoIds.has(ncd.notaId)) continue;
+                try {
+                  await upsertDynamic('nota_credito_detalle', cols, ['id'], [
+                    ['id', ncd.id],
+                    ['idnc', ncd.notaId],
+                    ['item', Number(ncd.item || 1)],
+                    ['idproducto', ncd.productId],
+                    ['cantidad', Number(ncd.cantidad || 1)],
+                    ['valor_unitario', Number(ncd.valorUnitario || 0)],
+                    ['precio_unitario', Number(ncd.precioUnitario || 0)],
+                    ['igv', Number(ncd.igv || 0)],
+                    ['porcentaje_igv', 18],
+                    ['valor_total', Number(ncd.valorTotal || 0)],
+                    ['importe_total', Number(ncd.importeTotal || 0)],
+                    ['unidad', (ncd.unidad || 'NIU').slice(0, 3)],
+                  ]);
+                  counts.nota_credito_detalle += 1;
+                } catch (rowErr) {
+                  errors.push(`nota_credito_detalle#${ncd.id}: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`nota_credito_detalle: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // =================================================================
+          // I. SEGURIDAD (LOGIN_INTENTOS), LIBRO DE RECLAMACIONES Y CAJA
+          // =================================================================
+          counts.login_intentos = 0;
+          try {
+            const cols = await getCols('login_intentos');
+            if (cols.size > 0) {
+              for (const li of snapshot.loginIntentos) {
+                if (!li.scopeKey) continue;
+                const parts = li.scopeKey.split(':');
+                const ipVal = (parts[0] === 'ip' ? parts[1] || 'local' : parts[0] || 'local').slice(
+                  0,
+                  45
+                );
+                const userVal = (parts.slice(1).join(':') || li.scopeKey).slice(0, 100);
+                const lockDt =
+                  li.lockedUntil && li.lockedUntil > 0
+                    ? toMysqlDateTime(new Date(li.lockedUntil).toISOString())
+                    : null;
+                try {
+                  await upsertDynamic('login_intentos', cols, ['ip', 'username'], [
+                    ['ip', ipVal],
+                    ['username', userVal],
+                    ['intentos', Math.max(1, Number(li.failedCount || 1))],
+                    ['bloqueado_hasta', lockDt],
+                  ]);
+                  counts.login_intentos += 1;
+                } catch (rowErr) {
+                  errors.push(`login_intentos: ${sanitizeMysqlError(rowErr)}`);
+                }
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`login_intentos: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // RECLAMACIONES (Libro de Reclamaciones INDECOPI)
+          counts.reclamaciones = 0;
+          try {
+            await conn.query(`
+              CREATE TABLE IF NOT EXISTS reclamaciones (
+                id INT NOT NULL PRIMARY KEY,
+                codigo VARCHAR(40) NOT NULL,
+                tipo_doc CHAR(1) NOT NULL DEFAULT '1',
+                nro_doc VARCHAR(20) NOT NULL,
+                nombre_completo VARCHAR(180) NOT NULL,
+                domicilio VARCHAR(255) NOT NULL,
+                telefono VARCHAR(30) NOT NULL,
+                email VARCHAR(120) NOT NULL,
+                es_menor TINYINT(1) NOT NULL DEFAULT 0,
+                apoderado VARCHAR(180) NOT NULL DEFAULT '',
+                bien_tipo VARCHAR(20) NOT NULL DEFAULT 'PRODUCTO',
+                monto_reclamado DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                nro_pedido VARCHAR(60) NOT NULL DEFAULT '',
+                descripcion_bien TEXT NOT NULL,
+                tipo VARCHAR(20) NOT NULL DEFAULT 'RECLAMO',
+                detalle TEXT NOT NULL,
+                pedido_consumidor TEXT NOT NULL,
+                estado VARCHAR(20) NOT NULL DEFAULT 'PENDIENTE',
+                respuesta_proveedor TEXT,
+                fecha_respuesta VARCHAR(40) DEFAULT NULL,
+                created_at VARCHAR(40) NOT NULL DEFAULT ''
+              ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            `);
+            const cols = await getCols('reclamaciones');
+            for (const rec of snapshot.reclamaciones) {
+              try {
+                await upsertDynamic('reclamaciones', cols, ['id'], [
+                  ['id', rec.id],
+                  ['codigo', rec.codigo.slice(0, 40)],
+                  ['tipo_doc', (rec.tipoDoc || '1').slice(0, 1)],
+                  ['nro_doc', rec.nroDoc.slice(0, 20)],
+                  ['nombre_completo', rec.nombreCompleto.slice(0, 180)],
+                  ['domicilio', rec.domicilio.slice(0, 255)],
+                  ['telefono', rec.telefono.slice(0, 30)],
+                  ['email', rec.email.slice(0, 120)],
+                  ['es_menor', rec.esMenor ? 1 : 0],
+                  ['apoderado', (rec.apoderado || '').slice(0, 180)],
+                  ['bien_tipo', (rec.bienTipo || 'PRODUCTO').slice(0, 20)],
+                  ['monto_reclamado', Number(rec.montoReclamado || 0)],
+                  ['nro_pedido', (rec.nroPedido || '').slice(0, 60)],
+                  ['descripcion_bien', rec.descripcionBien || ''],
+                  ['tipo', (rec.tipo || 'RECLAMO').slice(0, 20)],
+                  ['detalle', rec.detalle || ''],
+                  ['pedido_consumidor', rec.pedidoConsumidor || ''],
+                  ['estado', (rec.estado || 'PENDIENTE').slice(0, 20)],
+                  ['respuesta_proveedor', rec.respuestaProveedor || ''],
+                  ['fecha_respuesta', rec.fechaRespuesta ? rec.fechaRespuesta.slice(0, 40) : null],
+                  ['created_at', (rec.createdAt || '').slice(0, 40)],
+                ]);
+                counts.reclamaciones += 1;
+              } catch (rowErr) {
+                errors.push(`reclamaciones#${rec.id}: ${sanitizeMysqlError(rowErr)}`);
+              }
+            }
+          } catch (tblErr) {
+            errors.push(`reclamaciones: ${sanitizeMysqlError(tblErr)}`);
+          }
+
+          // CAJA CATEGORÍAS, SESIONES & MOVIMIENTOS
+          counts.caja_categorias = 0;
+          counts.caja_sesiones = 0;
+          counts.caja_movimientos = 0;
+          try {
+            await conn.query(`
+              CREATE TABLE IF NOT EXISTS caja_categorias (
+                id INT NOT NULL PRIMARY KEY,
+                tipo VARCHAR(20) NOT NULL,
+                nombre VARCHAR(120) NOT NULL
+              ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            `);
             await conn.query(`
               CREATE TABLE IF NOT EXISTS caja_sesiones (
                 id INT NOT NULL PRIMARY KEY,
@@ -1318,6 +2669,15 @@ class MysqlPersistenceManager {
                 created_at VARCHAR(40) NOT NULL DEFAULT ''
               ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             `);
+
+            for (const cat of snapshot.cajaCategorias) {
+              await conn.query(
+                `INSERT INTO caja_categorias (id, tipo, nombre) VALUES (?, ?, ?)
+                 ON DUPLICATE KEY UPDATE tipo = VALUES(tipo), nombre = VALUES(nombre)`,
+                [cat.id, cat.tipo.slice(0, 20), cat.nombre.slice(0, 120)]
+              );
+              counts.caja_categorias += 1;
+            }
 
             for (const cs of snapshot.cajaSesiones) {
               await conn.query(
@@ -1364,7 +2724,7 @@ class MysqlPersistenceManager {
                   cs.observacionesCierre,
                 ]
               );
-              counts.cajaSesiones += 1;
+              counts.caja_sesiones += 1;
             }
 
             for (const cm of snapshot.cajaMovimientos) {
@@ -1399,7 +2759,7 @@ class MysqlPersistenceManager {
                   cm.createdAt.slice(0, 40),
                 ]
               );
-              counts.cajaMovimientos += 1;
+              counts.caja_movimientos += 1;
             }
           } catch (tblErr) {
             errors.push(`caja: ${sanitizeMysqlError(tblErr)}`);
@@ -1410,7 +2770,7 @@ class MysqlPersistenceManager {
 
         this.mirroredCounts = counts;
         this.lastMirrorAt = new Date().toISOString();
-        this.mirrorError = errors.length > 0 ? errors.slice(0, 3).join(' | ').slice(0, 240) : null;
+        this.mirrorError = errors.length > 0 ? errors.slice(0, 4).join(' | ').slice(0, 240) : null;
         return errors.length === 0;
       } catch (err) {
         this.mirrorError = sanitizeMysqlError(err);
