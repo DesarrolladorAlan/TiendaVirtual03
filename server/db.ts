@@ -69,7 +69,11 @@ import {
   type SunatVentaDetalleXmlItem,
 } from './sunat.ts';
 
-import { mysqlPersistence, resolveStoragePaths } from './mysqlPersistence.ts';
+import {
+  mysqlPersistence,
+  resolveStoragePaths,
+  type RelationalMirrorSnapshot,
+} from './mysqlPersistence.ts';
 
 const storagePaths = resolveStoragePaths();
 export const DATA_DIR = storagePaths.DATA_DIR;
@@ -1802,11 +1806,174 @@ function ensureAllLocalesHaveSeries(): void {
 
 ensureAllLocalesHaveSeries();
 
-// If connected to a fresh Hostinger MySQL database with no prior snapshot, upload initial seeded DB in background
-if (mysqlPersistence.isConnected() && !mysqlPersistence.hasRestoredSnapshot()) {
-  setTimeout(() => {
-    void mysqlPersistence.syncDatabaseFromDisk(checkpointDatabase, { force: true });
-  }, 200).unref();
+export function getRelationalMirrorSnapshot(): RelationalMirrorSnapshot {
+  const localesRows = db
+    .prepare('SELECT id, nombre, tipo, direccion, telefono, numero_serie, estado FROM locales ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const emisorRow = db
+    .prepare('SELECT * FROM emisor_config WHERE id = 1')
+    .get() as Record<string, unknown> | undefined;
+  const usuariosRows = db
+    .prepare(
+      'SELECT id, usuario, password_hash, nombre, email, rol, local_id, activo FROM usuarios_erp ORDER BY id ASC'
+    )
+    .all() as Array<Record<string, unknown>>;
+  const seriesRows = db
+    .prepare('SELECT id, tipocomp, serie, correlativo, local_id FROM sunat_series ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const productsRows = db
+    .prepare(
+      'SELECT id, sku, name, price, unit_code, units_per_pack, stock, description, category, image_url, active FROM products ORDER BY id ASC'
+    )
+    .all() as Array<Record<string, unknown>>;
+  const clientesRows = db
+    .prepare(
+      'SELECT id, tipodoc, nrodoc, razon_social, direccion, ubigeo, telefono, email FROM clientes ORDER BY id ASC'
+    )
+    .all() as Array<Record<string, unknown>>;
+  const proveedoresRows = db
+    .prepare(
+      'SELECT id, tipodoc, ruc, razon_social, direccion, telefono, email FROM proveedores ORDER BY id ASC'
+    )
+    .all() as Array<Record<string, unknown>>;
+  const cajaSesionesRows = db
+    .prepare('SELECT * FROM caja_sesiones ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  const cajaMovRows = db
+    .prepare('SELECT * FROM caja_movimientos ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+
+  return {
+    locales: localesRows.map((r) => ({
+      id: Number(r.id),
+      nombre: String(r.nombre || ''),
+      tipo: String(r.tipo || 'TIENDA'),
+      direccion: String(r.direccion || ''),
+      telefono: String(r.telefono || ''),
+      numeroSerie: Number(r.numero_serie || 1),
+      estado: Number(r.estado ?? 1),
+    })),
+    emisor: emisorRow
+      ? {
+          tipodoc: String(emisorRow.tipodoc || '6'),
+          ruc: String(emisorRow.ruc || ''),
+          razonSocial: String(emisorRow.razon_social || ''),
+          nombreComercial: String(emisorRow.nombre_comercial || ''),
+          direccion: String(emisorRow.direccion || ''),
+          pais: String(emisorRow.pais || 'PE'),
+          departamento: String(emisorRow.departamento || 'LIMA'),
+          provincia: String(emisorRow.provincia || 'LIMA'),
+          distrito: String(emisorRow.distrito || 'LIMA'),
+          ubigeo: String(emisorRow.ubigeo || '150101'),
+          telefono: String(emisorRow.telefono || ''),
+          actividadEconomica: String(emisorRow.actividad_economica || ''),
+          yapePhone: String(emisorRow.yape_phone || ''),
+          plinPhone: String(emisorRow.plin_phone || ''),
+          yapeQrUrl: String(emisorRow.yape_qr_url || ''),
+          plinQrUrl: String(emisorRow.plin_qr_url || ''),
+          logoUrl: String(emisorRow.logo_url || ''),
+        }
+      : null,
+    usuarios: usuariosRows.map((r) => ({
+      id: Number(r.id),
+      username: String(r.usuario || ''),
+      passwordHash: String(r.password_hash || ''),
+      nombre: String(r.nombre || ''),
+      email: String(r.email || ''),
+      rol: String(r.rol || 'vendedor'),
+      localId: r.local_id != null ? Number(r.local_id) : null,
+      estado: Number(r.activo ?? 1),
+    })),
+    series: seriesRows.map((r) => ({
+      id: Number(r.id),
+      tipocomp: String(r.tipocomp || '03'),
+      serie: String(r.serie || ''),
+      correlativo: Number(r.correlativo || 0),
+      localId: r.local_id != null ? Number(r.local_id) : null,
+    })),
+    productos: productsRows.map((r) => ({
+      id: Number(r.id),
+      sku: String(r.sku || ''),
+      nombre: String(r.name || ''),
+      precio: Number(r.price || 0),
+      unidad: String(r.unit_code || 'NIU'),
+      cantidadPresentacion: Number(r.units_per_pack || 1),
+      stockActual: Number(r.stock || 0),
+      descripcion: String(r.description || ''),
+      categoria: String(r.category || ''),
+      imagen: String(r.image_url || ''),
+      estado: Number(r.active ?? 1),
+    })),
+    clientes: clientesRows.map((r) => ({
+      id: Number(r.id),
+      tipodoc: String(r.tipodoc || '1'),
+      nrodoc: String(r.nrodoc || ''),
+      razonSocial: String(r.razon_social || ''),
+      direccion: String(r.direccion || ''),
+      ubigeo: String(r.ubigeo || ''),
+      telefono: String(r.telefono || ''),
+      email: String(r.email || ''),
+    })),
+    proveedores: proveedoresRows.map((r) => ({
+      id: Number(r.id),
+      tipodoc: String(r.tipodoc || '6'),
+      documento: String(r.ruc || ''),
+      nombre: String(r.razon_social || ''),
+      direccion: String(r.direccion || ''),
+      telefono: String(r.telefono || ''),
+      email: String(r.email || ''),
+    })),
+    cajaSesiones: cajaSesionesRows.map((r) => ({
+      id: Number(r.id),
+      codigo: String(r.codigo || ''),
+      localId: Number(r.local_id || 1),
+      usuarioApertura: String(r.usuario_apertura || ''),
+      usuarioCierre: String(r.usuario_cierre || ''),
+      fechaApertura: String(r.fecha_apertura || ''),
+      fechaCierre: r.fecha_cierre ? String(r.fecha_cierre) : null,
+      montoInicial: Number(r.monto_inicial || 0),
+      totalIngresosPedidos: Number(r.total_ingresos_pedidos || 0),
+      cantidadPedidosAtendidos: Number(r.cantidad_pedidos_atendidos || 0),
+      totalIngresosManuales: Number(r.total_ingresos_manuales || 0),
+      totalEgresos: Number(r.total_egresos || 0),
+      montoEsperado: Number(r.monto_esperado || 0),
+      montoCierreReal: r.monto_cierre_real != null ? Number(r.monto_cierre_real) : null,
+      diferencia: Number(r.diferencia || 0),
+      estado: String(r.estado || 'ABIERTA'),
+      observacionesApertura: String(r.observaciones_apertura || ''),
+      observacionesCierre: String(r.observaciones_cierre || ''),
+    })),
+    cajaMovimientos: cajaMovRows.map((r) => ({
+      id: Number(r.id),
+      cajaId: Number(r.caja_id || 0),
+      tipo: String(r.tipo || 'INGRESO'),
+      categoriaNombre: String(r.categoria_nombre || ''),
+      concepto: String(r.concepto || ''),
+      metodoPago: String(r.metodo_pago || 'efectivo'),
+      monto: Number(r.monto || 0),
+      comprobanteRef: String(r.comprobante_ref || ''),
+      adjuntoUrl: String(r.adjunto_url || ''),
+      adjuntoNombre: String(r.adjunto_nombre || ''),
+      adjuntoTipo: String(r.adjunto_tipo || ''),
+      usuarioRegistro: String(r.usuario_registro || ''),
+      createdAt: String(r.created_at || ''),
+    })),
+  };
+}
+
+mysqlPersistence.setRelationalMirrorProvider(getRelationalMirrorSnapshot);
+
+// Background sync on startup: uploads initial snapshot if fresh DB, and mirrors all relational tables into phpMyAdmin
+if (mysqlPersistence.isConnected()) {
+  if (!mysqlPersistence.hasRestoredSnapshot()) {
+    setTimeout(() => {
+      void mysqlPersistence.syncDatabaseFromDisk(checkpointDatabase, { force: true });
+    }, 200).unref();
+  } else {
+    setTimeout(() => {
+      void mysqlPersistence.syncRelationalMirrorOnly();
+    }, 300).unref();
+  }
 }
 
 function allocateNextCorrelativo(

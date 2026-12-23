@@ -199,6 +199,19 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
     lastSyncAt: string | null;
     lastSyncBytes: number;
     syncedFilesCount: number;
+    mirroredCounts?: {
+      locales: number;
+      emisor: number;
+      usuarios: number;
+      serie: number;
+      producto: number;
+      cliente: number;
+      proveedor: number;
+      cajaSesiones: number;
+      cajaMovimientos: number;
+    };
+    lastMirrorAt?: string | null;
+    mirrorError?: string | null;
     lastError: string | null;
   } | null>(null);
   const [syncingPersistence, setSyncingPersistence] = useState(false);
@@ -2339,6 +2352,13 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
               </div>
             )}
 
+            {persistenceStatus?.mirrorError && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <span className="font-semibold">Aviso al reflejar tablas en phpMyAdmin:</span>{' '}
+                {persistenceStatus.mirrorError}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
               <div className="md:col-span-5 p-4 rounded-xl bg-[#FAF9F7] border border-slate-200/80 space-y-2.5 text-xs">
                 <p className="font-semibold text-slate-900">Estado de respaldo automático</p>
@@ -2373,6 +2393,20 @@ export const SellerPanelView: React.FC<SellerPanelViewProps> = ({
                     · {persistenceStatus?.syncedFilesCount ?? 0} archivo(s)
                   </span>
                 </div>
+                {persistenceStatus?.mirroredCounts && persistenceStatus.connected && (
+                  <div className="pt-1.5 border-t border-slate-200/80 text-[11px] text-slate-600">
+                    <span className="font-semibold text-slate-800 block mb-1">
+                      Tablas sincronizadas en phpMyAdmin:
+                    </span>
+                    <span className="font-mono text-slate-700">
+                      usuarios: {persistenceStatus.mirroredCounts.usuarios} · emisor:{' '}
+                      {persistenceStatus.mirroredCounts.emisor} · locales:{' '}
+                      {persistenceStatus.mirroredCounts.locales} · producto:{' '}
+                      {persistenceStatus.mirroredCounts.producto} · serie:{' '}
+                      {persistenceStatus.mirroredCounts.serie}
+                    </span>
+                  </div>
+                )}
                 <div className="pt-2 flex flex-wrap gap-2">
                   <button
                     type="button"
